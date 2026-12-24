@@ -2,7 +2,7 @@
 
 ## 2026.12.24
 
-- **Spark Duo: the dual DGX Spark portal.** A fork of Spark Swapper that swaps the models built for **two** DGX
+- **Spark Duo: the dual DGX Spark portal** (new public repo: phastings503cm/spark-duo). A fork of Spark Swapper that swaps the models built for **two** DGX
   Sparks (the 2-Spark recipes on mia-ai.net/models?for=spark:2) instead of one box: a swap stops whatever runs on
   both Sparks, waits for memory on both, runs the new pair's recipe (`./start.sh` on the head starts rank 1 on the
   worker over ssh), checks the API, and points OpenClaw on **both** Sparks at the serving model (provider, primary,
