@@ -46,10 +46,26 @@ worker (`/etc/exports` + `exportfs -ra`), and the OpenClaw provider entry to cre
 
 ## Install on the head Spark
 
+From the source checkout:
+
 ```bash
 git clone https://github.com/phastings503cm/spark-duo.git ~/spark-duo
 sudo bash ~/spark-duo/deploy/duo/install.sh
 ```
+
+Or from a [release](https://github.com/phastings503cm/spark-duo/releases): download `spark-duo-<version>.tar.gz`
+(and check it against `SHA256SUMS`), unpack it and run its installer:
+
+```bash
+tar -xzf spark-duo-<version>.tar.gz
+sudo bash spark-duo-<version>/deploy/duo/install.sh
+```
+
+A release is published automatically when `swapper/VERSION` changes on `main` (CI must pass): the commit is tagged
+`v<version>` and the release carries the full source tarball, `spark-duo-<version>-portal.tar.gz` (the portal on its
+own, for an existing `/opt/spark-duo`) and `SHA256SUMS`. Versions are named by the day they ship: `YYYY.M.D`, or
+`YYYY.M.D.N` for another release that day. To ship one: bump `swapper/VERSION`, add a `## <version>` section to
+`CHANGELOG.md` and push to `main` (or run the `release` workflow by hand on `main`).
 
 It installs the app to `/opt/spark-duo`, writes `/etc/spark-duo/duo.json` (the pair's hosts,
 link addresses, interface, IB HCA, GID index and the OpenClaw unit), generates a self-signed
