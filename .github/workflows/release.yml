@@ -107,7 +107,9 @@ jobs:
         run: |
           set -euo pipefail
           ver=${{ steps.v.outputs.version }}
-          git tag -a "v$ver" -m "Spark Duo $ver" "$GITHUB_SHA"
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              tag -a "v$ver" -m "Spark Duo $ver" "$GITHUB_SHA"
           git push origin "refs/tags/v$ver"
           gh release create "v$ver" "spark-duo-$ver.tar.gz" "spark-duo-$ver-portal.tar.gz" SHA256SUMS \
             --latest --title "Spark Duo $ver" --notes-file notes.md --target "$GITHUB_SHA"
