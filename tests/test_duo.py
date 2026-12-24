@@ -20,12 +20,12 @@ sys.path.insert(1, str(ROOT / "swapper" / "duo"))
 import pair as duo_engine  # noqa: E402
 
 SITE = {
-    "user": "phastings", "home": "/home/phastings", "public_host": "192.168.68.72", "api_port": 8888,
-    "openclaw": {"bin": "/home/phastings/.npm-global/bin/openclaw", "unit": "openclaw-native.service",
+    "user": "tester", "home": "/home/tester", "public_host": "192.168.68.72", "api_port": 8888,
+    "openclaw": {"bin": "/home/tester/.npm-global/bin/openclaw", "unit": "openclaw-native.service",
                  "gateway_port": 18800},
-    "pair": {"head_host": "nemoclaw-w1", "worker_host": "nemoclaw", "head_link_ip": "192.168.100.11",
-             "worker_link_ip": "192.168.100.10", "worker_user": "phastings", "link_iface": "enp1s0f0np0",
-             "ib_hca": "rocep1s0f0", "gid_index": 5, "worker_addr": "192.168.68.73"},
+    "pair": {"head_host": "spark-head", "worker_host": "spark-worker", "head_link_ip": "192.168.100.11",
+             "worker_link_ip": "192.168.100.10", "worker_user": "tester", "link_iface": "enp1s0f0np0",
+             "ib_hca": "rocep1s0f0", "gid_index": 5, "worker_addr": "192.168.68.74"},
 }
 
 
@@ -58,7 +58,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(m["env"]["WORKER_IP"], "192.168.100.10")
         self.assertEqual(m["env"]["IB_HCA"], "=rocep1s0f0")
         self.assertEqual(m["env"]["IB_GID_INDEX"], "5")
-        self.assertIn("/home/phastings/Qwen3.8-Flash-Next-Dual-DGX-Sparks", m["dir"])
+        self.assertIn("/home/tester/Qwen3.8-Flash-Next-Dual-DGX-Sparks", m["dir"])
         self.assertEqual(m["env"]["PORT"], "8888")
         text = json.dumps(self.cat)
         self.assertNotIn("{{", text)
@@ -156,8 +156,8 @@ class HelperTests(TempDir):
 
     def test_merge_shell_keys(self):
         old = "WORKER=me@10.0.0.2\nMODEL_REVISION=abc\n"
-        out = duo_engine.PairEngine._merge_shell_keys(old, "WORKER=phastings@192.168.100.10\nPORT=8888\n")
-        self.assertIn("WORKER=phastings@192.168.100.10", out)
+        out = duo_engine.PairEngine._merge_shell_keys(old, "WORKER=tester@192.168.100.10\nPORT=8888\n")
+        self.assertIn("WORKER=tester@192.168.100.10", out)
         self.assertIn("MODEL_REVISION=abc", out)
         self.assertIn("PORT=8888", out)
 
@@ -172,7 +172,7 @@ class HelperTests(TempDir):
         (d / ".env.sample").write_text("HEAD_IP=10.0.0.1\nPORT=8888\nKEEP=yes\n")
         wrote = e.write_model_config("x")
         self.assertEqual(sorted(wrote), [".env", "scripts/local.sh"])
-        self.assertIn("WORKER=phastings@192.168.100.10", (d / "scripts/local.sh").read_text())
+        self.assertIn("WORKER=tester@192.168.100.10", (d / "scripts/local.sh").read_text())
         env = (d / ".env").read_text()
         self.assertIn("HEAD_IP=192.168.100.11", env)
         self.assertIn("KEEP=yes", env)

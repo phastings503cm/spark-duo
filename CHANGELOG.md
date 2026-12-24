@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.24
+
+- **Spark Duo: the dual DGX Spark portal.** A fork of Spark Swapper that swaps the models built for **two** DGX
+  Sparks (the 2-Spark recipes on mia-ai.net/models?for=spark:2) instead of one box: a swap stops whatever runs on
+  both Sparks, waits for memory on both, runs the new pair's recipe (`./start.sh` on the head starts rank 1 on the
+  worker over ssh), checks the API, and points OpenClaw on **both** Sparks at the serving model (provider, primary,
+  compaction and allow-list, validating and restarting each gateway), with rollback when the load fails. Its own
+  HTTPS portal on `:8998` with logins, the 9-recipe pair catalog (`swapper/duo/catalog.json`), per-recipe settings
+  written into `scripts/local.sh` / `.env`, NFS exports for the worker, install/prepare from the card, and unit
+  tests (`tests/test_duo.py`). Install on the head Spark with `sudo bash deploy/duo/install.sh`; see `DUO.md`.
 ## 2026.12.18
 
 - **The model API's own certificate.** Another nginx site listening on :11443 (an OpenClaw setup's own front, with

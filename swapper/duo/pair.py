@@ -51,19 +51,20 @@ class NotInstalled(ValueError):
 
 def _placeholders(site: dict) -> dict:
     pair = site.get("pair") or {}
-    head_link = str(pair.get("head_link_ip") or "192.168.100.11")
-    worker_link = str(pair.get("worker_link_ip") or "192.168.100.10")
-    worker_user = str(pair.get("worker_user") or site.get("user") or "phastings")
+    head_link = str(pair.get("head_link_ip") or "10.0.0.1")
+    worker_link = str(pair.get("worker_link_ip") or "10.0.0.2")
+    worker_user = str(pair.get("worker_user") or site.get("user") or "user")
     vals = {
-        "HOME": str(site.get("home") or "/home/phastings"),
+        "HOME": str(site.get("home") or "/home/user"),
         "WORKER": f"{worker_user}@{worker_link}",
+        "WORKER_USER": worker_user,
         "WORKER_LINK_IP": worker_link,
         "HEAD_LINK_IP": head_link,
         "LINK_IFACE": str(pair.get("link_iface") or "enp1s0f0np0"),
         "IB_HCA": str(pair.get("ib_hca") or "rocep1s0f0"),
         "GID_INDEX": str(pair.get("gid_index") or 5),
         "API_PORT": str(pair.get("api_port") or site.get("api_port") or 8888),
-        "PUBLIC_HOST": str(site.get("public_host") or "192.168.68.72"),
+        "PUBLIC_HOST": str(site.get("public_host") or "127.0.0.1"),
     }
     return vals
 
@@ -200,19 +201,19 @@ class PairEngine:
         self.head = {
             "host": str(pair.get("head_host") or "spark-head"),
             "addr": str(site.get("public_host") or "127.0.0.1"),
-            "link_ip": str(pair.get("head_link_ip") or "192.168.100.11"),
+            "link_ip": str(pair.get("head_link_ip") or "10.0.0.1"),
             "iface": str(pair.get("link_iface") or "enp1s0f0np0"),
             "hca": str(pair.get("ib_hca") or "rocep1s0f0"),
         }
         self.worker = {
             "host": str(pair.get("worker_host") or "spark-worker"),
             "addr": str(pair.get("worker_addr") or ""),
-            "link_ip": str(pair.get("worker_link_ip") or "192.168.100.10"),
-            "user": str(pair.get("worker_user") or site.get("user") or "phastings"),
-            "ssh": f"{pair.get('worker_user') or site.get('user') or 'phastings'}@{pair.get('worker_link_ip') or '192.168.100.10'}",
+            "link_ip": str(pair.get("worker_link_ip") or "10.0.0.2"),
+            "user": str(pair.get("worker_user") or site.get("user") or "user"),
+            "ssh": f"{pair.get('worker_user') or site.get('user') or 'user'}@{pair.get('worker_link_ip') or '10.0.0.2'}",
         }
         self.api_port = int(pair.get("api_port") or site.get("api_port") or 8888)
-        self.user = str(site.get("user") or "phastings")
+        self.user = str(site.get("user") or "user")
         self.home = str(site.get("home") or f"/home/{self.user}")
         self.ssh_key = str(site.get("ssh_key") or f"{self.home}/.ssh/id_ed25519")
         oc = site.get("openclaw") or {}

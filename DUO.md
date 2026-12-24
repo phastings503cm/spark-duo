@@ -47,7 +47,7 @@ worker (`/etc/exports` + `exportfs -ra`), and the OpenClaw provider entry to cre
 ## Install on the head Spark
 
 ```bash
-git clone https://github.com/phastings503cm/DGX-Spark-Swapper.git ~/spark-duo
+git clone https://github.com/phastings503cm/spark-duo.git ~/spark-duo
 sudo bash ~/spark-duo/deploy/duo/install.sh
 ```
 
@@ -64,17 +64,17 @@ Forgot the admin password: `sudo spark-duo-reset-login`.
 
 ```json
 {
-  "user": "phastings", "home": "/home/phastings",
-  "public_host": "192.168.68.72", "api_port": 8888,
+  "user": "user", "home": "/home/user",
+  "public_host": "10.0.0.1", "api_port": 8888,
   "pair": {
-    "head_host": "nemoclaw-w1", "worker_host": "nemoclaw",
-    "worker_addr": "192.168.68.73",
-    "head_link_ip": "192.168.100.11", "worker_link_ip": "192.168.100.10",
-    "worker_user": "phastings", "link_iface": "enp1s0f0np0",
+    "head_host": "spark-head", "worker_host": "spark-worker",
+    "worker_addr": "192.168.1.10",
+    "head_link_ip": "10.0.0.1", "worker_link_ip": "10.0.0.2",
+    "worker_user": "user", "link_iface": "enp1s0f0np0",
     "ib_hca": "rocep1s0f0", "gid_index": 5,
-    "worker_openclaw_base": "http://192.168.100.11:8888/v1"
+    "worker_openclaw_base": "http://10.0.0.1:8888/v1"
   },
-  "openclaw": {"bin": "/home/phastings/.npm-global/bin/openclaw",
+  "openclaw": {"bin": "/home/user/.npm-global/bin/openclaw",
                "unit": "openclaw-native.service", "gateway_port": 18800},
   "models": {}
 }

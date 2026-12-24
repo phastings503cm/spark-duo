@@ -1,24 +1,25 @@
 name: release
 
-# Publishes a GitHub release whenever swapper/VERSION changes on main:
-#   spark-swapper-<version>.tar.gz       git archive of that commit: the Linux install (DGX Spark, Strix Halo)
-#   SparkSwapper-<version>-win-x64.msi   the Windows edition's installer (packaging/windows/build-msi.ps1)
-#   SHA256SUMS                           both
-# Installed Swappers look for this every Sunday and install it unless an admin turned automatic updates off; the
-# Windows edition installs the MSI. Bump swapper/VERSION and add a CHANGELOG.md section for the version to ship one.
-# A release is named by the day it ships, YYYY.M.D (2026.12.8), plus .N for another release that day (2026.12.8.1).
-# It is marked "latest" (installed Swappers ask GitHub for /releases/latest), so it must be newer than the last one.
+# Continuous delivery: when swapper/VERSION changes on main (and CI is green), publish a GitHub release.
 #
-# Signing: copies whose installed files include swapper/release-signers only install releases carrying a matching
-# .sig for their package. Sign with a key that never touches GitHub (deploy/sign-release.sh, run by a maintainer,
-# signs both packages) — or, weaker but automatic, put the private key in the RELEASE_SIGNING_KEY secret and this
-# workflow signs (that protects against tampered downloads, not against someone who can push to main).
+#   tag:    v<version>                             (created on this commit, e.g. v2026.12.24)
+#   assets: spark-duo-<version>.tar.gz             git archive of the commit — unpack, then `sudo bash deploy/duo/install.sh`
+#           spark-duo-<version>-portal.tar.gz      the portal alone (/opt/spark-duo layout: app.py, pair.py, web/, …)
+#           SHA256SUMS                             both
+#   notes:  the version's section of CHANGELOG.md
+#
+# Versions are named by the day they ship: YYYY.M.D, or YYYY.M.D.N for another release that day.
+# Bump swapper/VERSION and add a CHANGELOG.md section to ship a release (see DUO.md).
 
 on:
   push:
     branches: [main]
     paths:
       - "swapper/VERSION"
+      - "CHANGELOG.md"
+      - "swapper/duo/**"
+      - "deploy/duo/**"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
@@ -29,37 +30,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  version:
-    # Only ever from main, also when started by hand.
-    if: github.ref == 'refs/heads/main'
+  verify:
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      exists: ${{ steps.v.outputs.exists }}
-      latest: ${{ steps.latest.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Duo unit tests
+        run: python -m unittest tests.test_duo -v
+      - name: Spark Duo portal demo smoke test
+        run: python tests/duo_smoke.py
+      - name: Syntax
+        run: |
+          node --check swapper/duo/web/app.js
+          bash -n deploy/duo/install.sh
+          python - <<'PY'
+          import json
+          json.load(open("swapper/duo/catalog.json"))
+          print("catalog ok")
+          PY
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Test
-        run: |
-          python -m unittest discover -s tests -v
-          node --check swapper/web/app.js
-          bash -n deploy/install.sh deploy/update.sh install-swapper.sh
-
-      - name: Version
+      - name: Version and existing tag
         id: v
         run: |
           ver=$(tr -d '[:space:]' < swapper/VERSION)
-          # X.Y.Z or X.Y.Z.N, one spelling per version: no leading zeros, no .0, N up to 99 (the MSI holds 99 a day).
           [[ "$ver" =~ ^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.[1-9][0-9]?)?$ ]] || {
-            echo "swapper/VERSION must be YYYY.M.D, or YYYY.M.D.N for another release that day, with no leading" \
-                 "zeros; got '$ver'" >&2; exit 1; }
+            echo "swapper/VERSION must be YYYY.M.D, or YYYY.M.D.N for a second release that day; got '$ver'" >&2; exit 1; }
+          python - "$ver" <<'PY'
+          import sys
+          sys.path.insert(0, "swapper")
+          from updater import release_date
+          if not release_date(sys.argv[1]):
+              sys.exit(f"{sys.argv[1]} isn't a date: name a release YYYY.M.D after the day it ships.")
+          PY
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -68,136 +80,35 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Newer than the latest release
-        id: latest
+      - name: Package
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          ver=${{ steps.v.outputs.version }}
+          git archive --format=tar.gz --prefix="spark-duo-$ver/" -o "spark-duo-$ver.tar.gz" HEAD
+          # the portal on its own, for an existing /opt/spark-duo (update: unpack, then install.sh)
+          stage=$(mktemp -d)
+          mkdir -p "$stage/web"
+          cp swapper/duo/*.py swapper/duo/catalog.json "$stage/"
+          cp swapper/config.py swapper/engine.py swapper/hardware.py swapper/procs.py swapper/winplat.py swapper/VERSION "$stage/"
+          cp swapper/duo/web/* "$stage/web/"
+          cp deploy/duo/install.sh deploy/duo/spark-duo.service "$stage/"
+          tar -C "$stage" -czf "spark-duo-$ver-portal.tar.gz" .
+          rm -rf "$stage"
+          sha256sum "spark-duo-$ver.tar.gz" "spark-duo-$ver-portal.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+          awk -v v="$ver" '$0 ~ "^## " v "( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > notes.md || true
+          [[ -s notes.md ]] || echo "Spark Duo $ver." > notes.md
+
+      - name: Tag and publish release
         if: steps.v.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || latest=""
-          echo "The latest release: ${latest:-none found}."
-          echo "tag=$latest" >> "$GITHUB_OUTPUT"
-          python - "${{ steps.v.outputs.version }}" "${latest#[vV]}" <<'PY'
-          import re, sys
-          sys.path.insert(0, "swapper")
-          from updater import newer, parse_version, release_date
-
-          def newer_2x(candidate, current):
-              # updater.newer as copies up to 2.8.0 have it: they compare three numbers.
-              def parse(v):
-                  nums = re.findall(r"\d+", (v or "").lstrip("vV").split("-")[0].split("+")[0])[:3]
-                  nums += ["0"] * (3 - len(nums))
-                  return tuple(int(n) for n in nums)
-              return bool(candidate) and parse(candidate) > parse(current)
-
-          ver, latest = sys.argv[1], sys.argv[2]
-          if parse_version(ver)[0] >= 2000 and not release_date(ver):
-              sys.exit(f"{ver} isn't a date: name a release YYYY.M.D after the day it ships.")
-          if latest and not newer(ver, latest):
-              sys.exit(f"{ver} isn't newer than the latest release, {latest}: installed copies wouldn't update to it.")
-          if not newer_2x(ver, "2.8.0"):
-              sys.exit(f"Copies up to 2.8.0 compare three numbers and wouldn't see {ver} as newer than their own.")
-          print(f"{ver} follows {latest or 'nothing'}; copies on 2.x and on dated releases will update to it.")
-          PY
-
-  msi:
-    needs: version
-    if: needs.version.outputs.exists == 'false'
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.15"
-
-      - name: Windows edition unit tests
-        run: python -m unittest discover -s tests -p "test_windows.py" -v
-
-      - name: The MSI version mapping
-        shell: pwsh
-        run: packaging/windows/build-msi.ps1 -SelfTest
-
-      - name: Build the MSI
-        shell: pwsh
-        run: packaging/windows/build-msi.ps1 -Version ${{ needs.version.outputs.version }}
-
-      - name: Install, start, uninstall
-        shell: pwsh
-        run: packaging/windows/smoke-test.ps1 -Msi dist/SparkSwapper-${{ needs.version.outputs.version }}-win-x64.msi
-
-      # The update installed Windows copies will make: the latest release's MSI, replaced by this one.
-      - name: Update from the latest release
-        if: needs.version.outputs.latest != ''
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.latest }}
-        run: |
-          $name = "SparkSwapper-$($env:TAG -replace '^[vV]', '')-win-x64.msi"
-          $assets = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
-          if ($LASTEXITCODE -ne 0) { throw "Couldn't read release $env:TAG." }
-          if ($assets -notcontains $name) { Write-Host "$env:TAG has no $name, so no Windows copy runs it."; exit 0 }
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern $name --dir build/old
-          if ($LASTEXITCODE -ne 0) { throw "Couldn't download $name from $env:TAG." }
-          # Start as that release's users did, on a PC without this version's settings (the step before left them).
-          Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'Spark Swapper') -ErrorAction SilentlyContinue
-          packaging/windows/smoke-test.ps1 -Old "build/old/$name" `
-            -Msi dist/SparkSwapper-${{ needs.version.outputs.version }}-win-x64.msi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: msi
-          path: dist/SparkSwapper-${{ needs.version.outputs.version }}-win-x64.msi
-          if-no-files-found: error
-
-  release:
-    needs: [version, msi]
-    if: needs.version.outputs.exists == 'false'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: msi
-          path: .
-
-      - name: Package
-        run: |
-          ver=${{ needs.version.outputs.version }}
-          git archive --format=tar.gz --prefix="spark-swapper-$ver/" -o "spark-swapper-$ver.tar.gz" HEAD
-          sha256sum "spark-swapper-$ver.tar.gz" "SparkSwapper-$ver-win-x64.msi" > SHA256SUMS
-          cat SHA256SUMS
-          # Release notes: this version's section of CHANGELOG.md.
-          awk -v v="$ver" '$0 ~ "^## " v "( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > notes.md || true
-          [[ -s notes.md ]] || echo "Spark Swapper $ver." > notes.md
-
-      - name: Sign (when RELEASE_SIGNING_KEY is set)
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          ver=${{ needs.version.outputs.version }}
-          if [[ -n "$RELEASE_SIGNING_KEY" ]]; then
-            umask 077
-            printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release-key"
-            for f in "spark-swapper-$ver.tar.gz" "SparkSwapper-$ver-win-x64.msi"; do
-              ssh-keygen -Y sign -f "$RUNNER_TEMP/release-key" -n spark-swapper-release "$f"
-            done
-            rm -f "$RUNNER_TEMP/release-key"
-          fi
-
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ver=${{ needs.version.outputs.version }}
-          files=("spark-swapper-$ver.tar.gz" "SparkSwapper-$ver-win-x64.msi" SHA256SUMS)
-          for f in "spark-swapper-$ver.tar.gz.sig" "SparkSwapper-$ver-win-x64.msi.sig"; do
-            [[ -f "$f" ]] && files+=("$f")
-          done
-          # --latest: a four-part tag (2026.12.8.1) isn't SemVer, so don't leave "latest" to GitHub's guess.
-          gh release create "v$ver" "${files[@]}" --latest \
-            --title "Spark Swapper $ver" --notes-file notes.md --target "$GITHUB_SHA"
+          set -euo pipefail
+          ver=${{ steps.v.outputs.version }}
+          git tag -a "v$ver" -m "Spark Duo $ver" "$GITHUB_SHA"
+          git push origin "refs/tags/v$ver"
+          gh release create "v$ver" "spark-duo-$ver.tar.gz" "spark-duo-$ver-portal.tar.gz" SHA256SUMS \
+            --latest --title "Spark Duo $ver" --notes-file notes.md --target "$GITHUB_SHA"
+          echo "Released v$ver: $(gh release view "v$ver" --json url -q .url)"

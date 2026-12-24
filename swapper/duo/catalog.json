@@ -35,7 +35,7 @@
       },
       "preset": "local_sh",
       "config_files": {
-        "scripts/local.sh": "# nemoclaw-w1 (.72) = head, worker over the direct CX7 link\nWORKER={{WORKER}}\nFABRIC_PEER={{WORKER_LINK_IP}}\nMODEL_DIR=$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw\nWORKER_MODEL_DIR=/home/phastings/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw\n"
+        "scripts/local.sh": "# Duo Spark: head + worker over the direct CX7 link\nWORKER={{WORKER}}\nFABRIC_PEER={{WORKER_LINK_IP}}\nMODEL_DIR=$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw\nWORKER_MODEL_DIR={{HOME}}/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw\n"
       },
       "export_paths": [],
       "prepare": [
@@ -97,7 +97,7 @@
       },
       "preset": "local_sh",
       "config_files": {
-        "scripts/local.sh": "# nemoclaw-w1 (.72) = head, worker over the direct CX7 link\nWORKER={{WORKER}}\nFABRIC_PEER={{WORKER_LINK_IP}}\n# Cached checkpoint rev 76c0b517 = pinned 078455ff + model-card/license-only commits (identical weights)\nMODEL_REVISION=76c0b5173166d2795dd48860f45d8224817f894c\n"
+        "scripts/local.sh": "# Duo Spark: head + worker over the direct CX7 link\nWORKER={{WORKER}}\nFABRIC_PEER={{WORKER_LINK_IP}}\n# Cached checkpoint rev 76c0b517 = pinned 078455ff + model-card/license-only commits (identical weights)\nMODEL_REVISION=76c0b5173166d2795dd48860f45d8224817f894c\n"
       },
       "export_paths": [],
       "prepare": [
@@ -418,8 +418,8 @@
       "env": {
         "HEAD_IP": "{{HEAD_LINK_IP}}",
         "WORKER_IP": "{{WORKER_LINK_IP}}",
-        "WORKER_USER": "phastings",
-        "WORKER_SSH": "phastings@{{WORKER_LINK_IP}}",
+        "WORKER_USER": "{{WORKER_USER}}",
+        "WORKER_SSH": "{{WORKER_USER}}@{{WORKER_LINK_IP}}",
         "HEAD_CX7_IF": "{{LINK_IFACE}}",
         "WORKER_CX7_IF": "{{LINK_IFACE}}",
         "HEAD_CX7_IB": "{{IB_HCA}}",
@@ -555,15 +555,15 @@
         "HEAD_IP": "{{HEAD_LINK_IP}}",
         "WORKER_IPS": "{{WORKER_LINK_IP}}",
         "WORKER_HOSTS": "{{WORKER_LINK_IP}}",
-        "WORKER_USER": "phastings",
+        "WORKER_USER": "{{WORKER_USER}}",
         "SSH_IDENTITY": "{{HOME}}/.ssh/id_ed25519",
         "FABRIC_IFACE": "{{LINK_IFACE}}",
         "GLOO_SOCKET_IFNAME": "{{LINK_IFACE}}",
         "NCCL_SOCKET_IFNAME": "{{LINK_IFACE}}",
         "IB_HCA": "{{IB_HCA}}",
         "MODEL_DIR": "{{HOME}}/NewModels/MiMo-V2.6-Flash-RL",
-        "WORKER_DIR": "/home/phastings/mimo26-tp2",
-        "WORKER_SSD_DIR": "/home/phastings/mimo26-tp2/ssd",
+        "WORKER_DIR": "/home/{{WORKER_USER}}/mimo26-tp2",
+        "WORKER_SSD_DIR": "/home/{{WORKER_USER}}/mimo26-tp2/ssd",
         "PORT": "{{API_PORT}}",
         "NFS_SERVER_IP_1": "{{HEAD_LINK_IP}}",
         "NFS_CLIENTS": "{{WORKER_LINK_IP}}"

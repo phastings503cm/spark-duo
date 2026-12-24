@@ -524,7 +524,7 @@ def _gen_cert():
 
 DEMO_SITE = {"user": "demo", "home": "/home/demo", "public_host": "127.0.0.1",
              "pair": {"head_host": "spark-head", "worker_host": "spark-worker",
-                      "head_link_ip": "192.168.100.11", "worker_link_ip": "192.168.100.10",
+                      "head_link_ip": "10.0.0.1", "worker_link_ip": "10.0.0.2",
                       "worker_user": "demo"}}
 
 
