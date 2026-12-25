@@ -146,7 +146,9 @@ The **Settings** tab (admins only) has two panels:
   it backs up `/opt/spark-duo`, runs the new `deploy/duo/install.sh` (keeping `/etc/spark-duo`: `duo.json`,
   logins, certificate), waits for the page to answer with the new version, and restores the backup if it doesn't.
   Models keep serving; only the portal restarts. "What's new" shows the release notes, and the update log and the
-  last result are kept in `/var/lib/spark-duo/update.log` and `update-result.json`.
+  last result are kept in `/var/lib/spark-duo/update.log` and `update-result.json`. The Settings tab shows a dot
+  while a newer release is out; downloaded packages are kept under `/var/lib/spark-duo/downloads` and unpacked
+  releases under `/var/lib/spark-duo/updates` (the newest two).
 * **Hugging Face** — a read token for gated weights (GLM's Abliterated option). It is stored in
   `/var/lib/spark-duo/hf_token` (mode 600), sent only to huggingface.co, and passed to the recipe as `HF_TOKEN`
   while preparing/starting a model that needs it. The panel lists which options on this pair need one.

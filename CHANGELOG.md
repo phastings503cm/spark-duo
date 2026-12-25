@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.25.2
+
+- **Docs: where Spark Duo keeps its update state.** `DUO.md` now says where update packages, unpacked releases and
+  the update log/result live (`/var/lib/spark-duo/{downloads,updates,update.log,update-result.json}`) and notes
+  the dot on the Settings tab while a newer release is out.
+
 ## 2026.12.25.1
 
 - **Per-model options, in the Spark Swapper style.** Cards now carry an **Options…** dialog and the Models tab an
