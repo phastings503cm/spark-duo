@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.25
+
+- **No logs from queries.** The pair recipes' engine containers now run with Docker's `--log-driver none` (and the
+  Sparks' Docker daemon defaults to it), so no per-request line reaches a container log; recipes keep `LOG_KEEP=0`
+  (no gz logs saved on stop) and the DeepSeek engine runs with no NVMe session tier (`TF_DSV41_SESSION_DISK=`),
+  so no prompt/KV state is written to `/sessions`. Host nginx access/error logs and the OpenClaw TLS fronts stop
+  logging too. Existing logs, session files and old container logs were wiped.
+
 ## 2026.12.24
 
 - **Spark Duo: the dual DGX Spark portal** (new public repo: phastings503cm/spark-duo). A fork of Spark Swapper that swaps the models built for **two** DGX
