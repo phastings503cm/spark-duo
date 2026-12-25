@@ -44,7 +44,7 @@ jobs:
       - name: Syntax
         run: |
           node --check swapper/duo/web/app.js
-          bash -n deploy/duo/install.sh
+          bash -n deploy/duo/install.sh deploy/duo/update.sh
           python - <<'PY'
           import json
           json.load(open("swapper/duo/catalog.json"))
@@ -89,8 +89,9 @@ jobs:
           # the portal on its own, for an existing /opt/spark-duo (update: unpack, then install.sh)
           stage=$(mktemp -d)
           mkdir -p "$stage/web"
+          # all of the Swapper's modules the pair engine imports, then Spark Duo's own (its app.py replaces theirs)
+          cp swapper/*.py swapper/VERSION "$stage/"
           cp swapper/duo/*.py swapper/duo/catalog.json "$stage/"
-          cp swapper/config.py swapper/engine.py swapper/hardware.py swapper/procs.py swapper/winplat.py swapper/VERSION "$stage/"
           cp swapper/duo/web/* "$stage/web/"
           cp deploy/duo/install.sh deploy/duo/spark-duo.service "$stage/"
           tar -C "$stage" -czf "spark-duo-$ver-portal.tar.gz" .

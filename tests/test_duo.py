@@ -222,5 +222,215 @@ def PairEngine_same(served_id: str, m: dict) -> bool:
     return duo_engine.PairEngine.serves(m, {"id": served_id, "ids": [served_id]})
 
 
+class OptionTests(TempDir):
+    def setUp(self):
+        super().setUp()
+        home = self.tmp / "home"
+        home.mkdir()
+        self.site = {**SITE, "home": str(home)}
+        self.eng = duo_engine.PairEngine(self.site, state_dir=str(self.tmp / "state"))
+        # no docker/ssh in unit tests: pretend nothing is serving unless a test says otherwise
+        self.eng.status = lambda fresh=False: {"active": None, "loading": None, "models": {}}
+
+    def test_catalog_offers_abliterated_options(self):
+        cat = duo_engine.render_catalog(SITE)["models"]
+        d = cat["deepseek1214"]
+        self.assertEqual([s["name"] for s in d["switches"]], ["derisked"])
+        sw = d["switches"][0]
+        self.assertTrue(sw["admin_only"] and sw["experimental"])
+        self.assertEqual(sw["on"]["DERISKED"], "1")
+        self.assertIn("DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw", sw["on"]["MODEL_DIR"])
+        self.assertEqual(sw["on_fields"]["served_id"], "DeepSeek-V4.1-Flash-1214-DERISKED")
+        self.assertNotIn("{{", json.dumps(cat))
+        for key in ("glm53", "glm53tf"):
+            g = cat[key]
+            self.assertEqual([s["name"] for s in g["switches"]], ["ablit"], key)
+            self.assertEqual(g["switches"][0]["on"], {"ABLIT": "1"}, key)
+            self.assertTrue(g["switches"][0]["needs_hf_token"], key)
+            self.assertEqual(g["switches"][0]["gated_repo"], "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit")
+            self.assertGreaterEqual(len(g["contexts"]), 2, key)
+        for key, m in cat.items():
+            self.assertTrue(m.get("contexts"), key)
+            self.assertTrue(any(c["tokens"] == m["context"] for c in m["contexts"]), key)
+
+    def test_effective_model_applies_context_and_switch(self):
+        e = self.eng
+        eff = e.effective_model("deepseek1214", context=262144)
+        self.assertEqual(eff["context"], 262144)
+        self.assertEqual(eff["env"]["CONTEXT"], "262144")
+        self.assertEqual(eff["served_id"], "DeepSeek-V4.1-Flash-1214")
+        self.assertFalse(eff["switches_on"]["derisked"])
+        # save the derisked switch on; the default context stays
+        e.update_state("switches", lambda d: {**(d or {}), "deepseek1214": {"derisked": True}})
+        eff = e.effective_model("deepseek1214")
+        self.assertEqual(eff["served_id"], "DeepSeek-V4.1-Flash-1214-DERISKED")
+        self.assertEqual(eff["env"]["DERISKED"], "1")
+        self.assertIn("Flash-1214-DERISKED-EXL3-v3-2.9bpw", eff["env"]["MODEL_DIR"])
+        self.assertIn("DERISKED", eff["openclaw"]["name"])
+        env = e.option_env("deepseek1214")
+        self.assertEqual(env["DERISKED"], "1")
+        self.assertEqual(env["CONTEXT"], "1048576")
+        # env-file recipe: the option's env is merged for .env writing
+        gl = e.effective_model("glm53", context=524288)
+        self.assertEqual(gl["env"]["CONTEXT"], "524288")
+        self.assertEqual(gl["env"]["CONTEXT_MAX"], "524288")
+
+    def test_switch_needs_weights_or_token(self):
+        e = self.eng
+        sw = e.switches_of(e.models["deepseek1214"])[0]
+        ok, why = e.switch_available(sw)
+        self.assertFalse(ok)
+        self.assertIn("isn't downloaded yet", why)
+        # once the checkpoint file exists the switch is available without a token
+        ready = sw["ready"][0]["file"]
+        os.makedirs(os.path.dirname(ready), exist_ok=True)
+        Path(ready).write_text("{}")
+        ok, _ = e.switch_available(sw)
+        self.assertTrue(ok)
+        # GLM's Ablit weights are gated: need the token too
+        gl = e.switches_of(e.models["glm53"])[0]
+        os.makedirs(os.path.dirname(gl["ready"][0]["file"]), exist_ok=True)
+        Path(gl["ready"][0]["file"]).write_text("{}")
+        ok, why = e.switch_available(gl)
+        self.assertFalse(ok)
+        self.assertIn("Hugging Face token", why)
+        e.set_hf_token("hf_test_token")
+        self.assertEqual(e.hf_token_source(), ("hf_test_token", "settings"))
+        self.assertTrue(e.switch_available(gl)[0])
+        self.assertEqual(oct(os.stat(os.path.join(e.state_dir, "hf_token")).st_mode & 0o777), "0o600")
+        e.set_hf_token(None)
+        self.assertIsNone(e.hf_token())
+        self.assertFalse(e.switch_available(gl)[0])
+
+    def test_begin_settings_saves_for_next_switch_and_validates(self):
+        e = self.eng
+        # a non-serving model: the choice is saved, no job starts
+        self.assertIsNone(e.begin_settings("glm53", context=524288))
+        self.assertEqual(e.saved_context("glm53"), 524288)
+        self.assertEqual(e.effective_model("glm53")["context"], 524288)
+        self.assertIsNone(e.begin_settings("glm53", context=524288))     # no change: nothing
+        with self.assertRaises(ValueError):
+            e.begin_settings("glm53", context=123)
+        with self.assertRaises(ValueError):
+            e.begin_settings("glm53", switches={"nope": True})
+        with self.assertRaises(ValueError):
+            e.begin_settings("qwen38vllm", switches={"ablit": True})
+        # turning on the abliterated weights needs the download first
+        with self.assertRaises(ValueError) as cm:
+            e.begin_settings("glm53", switches={"ablit": True})
+        self.assertIn("isn't downloaded yet", str(cm.exception))
+        # turning on the DSV41 DERISKED switch is refused until its checkpoint is there
+        with self.assertRaises(ValueError):
+            e.begin_settings("deepseek1214", switches={"derisked": True})
+        self.assertIsNone(e.saved_switches("deepseek1214").get("derisked"))
+        # with the weights present it saves
+        ready = e.switches_of(e.models["deepseek1214"])[0]["ready"][0]["file"]
+        os.makedirs(os.path.dirname(ready), exist_ok=True)
+        Path(ready).write_text("{}")
+        self.assertIsNone(e.begin_settings("deepseek1214", switches={"derisked": True}))
+        self.assertTrue(e.saved_switches("deepseek1214")["derisked"])
+        self.assertEqual(e.effective_model("deepseek1214")["served_id"], "DeepSeek-V4.1-Flash-1214-DERISKED")
+
+    def test_begin_settings_restarts_serving_model_as_a_job(self):
+        e = self.eng
+        e.status = lambda fresh=False: {"active": "deepseek1214", "loading": None, "models": {}}
+        started = []
+        e._run_swap = lambda job: started.append(job)
+        job = e.begin_settings("deepseek1214", context=524288)
+        self.assertIsNotNone(job)
+        self.assertTrue(getattr(job, "force_restart", False))
+        self.assertEqual(job.kind, "settings")
+        self.assertEqual(e.saved_context("deepseek1214"), 524288)
+        for _ in range(50):
+            if started:
+                break
+            import time as _t
+            _t.sleep(0.02)
+        self.assertTrue(started)
+        self.assertEqual(started[0].prev_choices, {"context": None, "switches": {}})
+        e._swap_lock.release()          # the thread did not run the real finally
+
+    def test_status_includes_options(self):
+        e = self.eng
+        e.status = duo_engine.PairEngine.status.__get__(e)
+        e.head_containers = lambda: set()
+        e.worker_containers = lambda: set()
+        e.served = lambda: None
+        e.mem_available = lambda: 100.0
+        e.worker_mem_available = lambda: 100.0
+        e.openclaw_cfg = lambda where: {}
+        e.install_state = lambda key, fresh=False: {"installed": True, "detail": ""}
+        st = e.status(fresh=True)
+        d = st["models"]["deepseek1214"]
+        self.assertEqual([c["label"] for c in d["contexts"]], ["1M", "512K", "256K"])
+        self.assertEqual(d["switches"][0]["name"], "derisked")
+        self.assertFalse(d["switches"][0]["installed"])
+        self.assertEqual(st["models"]["glm53"]["switches"][0]["gated_repo"],
+                         "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit")
+
+
+class UpdaterTests(TempDir):
+    def test_versions(self):
+        import duo_updater as u
+        self.assertEqual(u.parse_version("2026.12.25"), (2026, 12, 25))
+        self.assertEqual(u.parse_version("v2026.12.25.1"), (2026, 12, 25, 1))
+        self.assertTrue(u.newer("2026.12.25.1", "2026.12.25"))
+        self.assertFalse(u.newer("2026.12.25", "2026.12.25.1"))
+        self.assertFalse(u.newer("2026.12.25", "2026.12.25"))
+        self.assertEqual(u.release_date("2026.12.25.2"), "2026-12-25")
+        self.assertIsNone(u.release_date("1.2.3"))
+        self.assertEqual(u.demo_release("2026.12.25"), "2026.12.25.1")
+
+    def test_demo_check_install_settings(self):
+        import duo_updater as u
+        eng = duo_engine.PairEngine(SITE, state_dir=str(self.tmp / "state"))
+        upd = u.DuoUpdater(eng, state_dir=self.tmp / "state", port=8998, demo=True)
+        info = upd.info()
+        self.assertEqual(info["current"], duo_engine.app_version())
+        self.assertTrue(info["check"] and info["auto_install"])
+        info = upd.check()
+        self.assertTrue(info["available"])
+        self.assertEqual(info["latest"], u.demo_release(duo_engine.app_version()))
+        self.assertEqual(info["repo"], "phastings503cm/spark-duo")
+        upd.set_settings(auto_install=False)
+        self.assertFalse(upd.info()["auto_install"])
+        upd.install()
+        for _ in range(300):
+            if not upd.busy:
+                break
+            import time as _t
+            _t.sleep(0.02)
+        self.assertFalse(upd.busy)
+        self.assertTrue(upd.info()["log"])
+
+    def test_can_install_refuses_source_checkout(self):
+        import duo_updater as u
+        eng = duo_engine.PairEngine(SITE, state_dir=str(self.tmp / "state"))
+        upd = u.DuoUpdater(eng, state_dir=self.tmp / "state", demo=False)
+        ok, why = upd.can_install()
+        self.assertFalse(ok)
+        self.assertIn("not the installed service", why)
+
+    def test_safe_extract_rejects_traversal(self):
+        import io, tarfile
+        import duo_updater as u
+        bad = self.tmp / "bad.tar.gz"
+        with tarfile.open(bad, "w:gz") as tf:
+            ti = tarfile.TarInfo("../evil.txt")
+            data = b"x"
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        with self.assertRaises(u.UpdateError):
+            u.safe_extract(bad, self.tmp / "out")
+        good = self.tmp / "good.tar.gz"
+        with tarfile.open(good, "w:gz") as tf:
+            ti = tarfile.TarInfo("pkg/hello.txt")
+            data = b"hi"
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        u.safe_extract(good, self.tmp / "out2")
+        self.assertEqual((self.tmp / "out2" / "pkg" / "hello.txt").read_text(), "hi")
+
+
 if __name__ == "__main__":
     unittest.main()

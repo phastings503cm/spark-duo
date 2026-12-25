@@ -74,6 +74,12 @@ const fmtWhen = (t) => {
   if (ago < 86400) return `${Math.round(ago / 3600)} h ago`;
   return d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
 };
+const fmtPublished = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "" : d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+};
+const versionLine = (v, released) => (v ? `Version ${v}${released ? ` (${released})` : ""}` : "");
 
 let me = null;
 let session = {};
@@ -139,12 +145,14 @@ function showDash() {
   const admin = me.role === "admin";
   $("who").textContent = `${me.username}${admin ? " · admin" : ""}`;
   $("tab-users").hidden = !admin;
+  $("tab-settings").hidden = !admin;
   $("ver").textContent = ["Spark Duo", session.version ? `Version ${session.version}` : "", session.hostname].filter(Boolean).join(" · ");
+  if (admin) refreshUpdateBadge();
   switchTab("models");
 }
 
 /* ───────────── tabs ───────────── */
-const TABS = ["models", "connect", "users"];
+const TABS = ["models", "connect", "users", "settings"];
 function switchTab(name) {
   activeTab = name;
   for (const t of document.querySelectorAll(".tab")) {
@@ -157,6 +165,7 @@ function switchTab(name) {
   if (name === "models") poll(); else stopPoll();
   if (name === "connect") loadConnect();
   if (name === "users" && me && me.role === "admin") loadUsers();
+  if (name === "settings" && me && me.role === "admin") loadSettings();
 }
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
 
@@ -229,6 +238,9 @@ function render() {
     $("now-title").textContent = m.title;
     const parts = [`${fmtCtx(m.context)} context`, m.served_id, m.vision ? "reads images" : null];
     if (m.perf && m.perf.decode) parts.push(`${m.perf.decode} tok/s (recipe)`);
+    const swOn = (m.switches || []).filter((x) => x.on !== x.default)
+      .map((x) => (x.on ? x.label : x.off_label || `${x.label}: off`));
+    if (swOn.length) parts.push(swOn.join(" · "));
     $("now-sub").textContent = parts.filter(Boolean).join(" · ");
   } else if (s.loading) {
     dot.className = "pulse busy";
@@ -245,6 +257,8 @@ function render() {
 
   const pair = $("pair");
   pair.replaceChildren(nodeCard(s.nodes.head, "head"), nodeCard(s.nodes.worker, "worker"));
+
+  renderTuning(s, running, installing);
 
   const cards = $("cards");
   cards.replaceChildren();
@@ -276,12 +290,21 @@ function modelCard(m, s, running, installing) {
   if (m.tagline) card.append(el("p", "why", m.tagline));
 
   const facts = el("div", "facts");
-  facts.append(el("span", "chip speed", `${fmtCtx(m.context)} context`));
+  const ctxChip = el("span", "chip speed", `${fmtCtx(m.context)} context`);
+  if (m.contexts && m.contexts.length > 1) {
+    ctxChip.title = `Can also be served at ${m.contexts.filter((c) => c.tokens !== m.context).map((c) => c.label).join(" or ")} — Options…`;
+  }
+  facts.append(ctxChip);
   if (m.vision) facts.append(el("span", "chip", "vision"));
   if (m.perf) {
     if (m.perf.decode) facts.append(el("span", "chip", `${m.perf.decode} tok/s`));
     if (m.perf.concurrency) facts.append(el("span", "chip", `×${m.perf.concurrency} at once`));
     if (m.perf.prefill) facts.append(el("span", "chip", `prefill ${Math.round(m.perf.prefill)} tok/s`));
+  }
+  for (const x of (m.switches || []).filter((y) => y.on !== y.default)) {
+    const o = el("span", `chip opt${x.warn && x.on ? " optwarn" : ""}`, x.on ? x.label : x.off_label || `${x.label}: off`);
+    o.title = x.detail;
+    facts.append(o);
   }
   if (m.measured && m.measured.at) facts.append(el("span", "chip measured", `verified ${fmtWhen(m.measured.at)}`));
   card.append(facts);
@@ -306,6 +329,15 @@ function modelCard(m, s, running, installing) {
     row.append(b);
   }
   row.append(el("span", "spacer"));
+  if (m.contexts || m.switches) {
+    const o = el("button", "btn ghost small", "Options…");
+    o.disabled = !!(running || installing);
+    o.title = m.healthy
+      ? "Change its context window or settings (it restarts on both Sparks)."
+      : "Choose its context window and settings for the next time you switch to it.";
+    o.addEventListener("click", () => openOptions(m));
+    row.append(o);
+  }
   const ib = el("button", "btn ghost small", m.installed ? "Re-install / prepare" : "Install");
   ib.disabled = !!(running || installing);
   if (!me || me.role !== "admin") { ib.hidden = true; }
@@ -389,6 +421,331 @@ $("btn-stop").addEventListener("click", async () => {
 
 $("progress-cancel").addEventListener("click", async () => {
   try { await api("/api/swap/cancel", {}); toast("Cancelling…"); }
+  catch (e) { toast(e.message); }
+});
+
+/* ───────────── per-model options (same look and behaviour as Spark Swapper) ───────────── */
+function renderTuning(s, running, installing) {
+  const m = s.active ? s.models[s.active] : (s.loading ? s.models[s.loading] : null);
+  const contexts = m && m.contexts;
+  const switches = m && m.switches;
+  const box = $("tuning");
+  box.hidden = !(contexts || switches);
+  if (box.hidden) return;
+  $("tuning-sub").textContent = `${m.title}${s.active ? " — serving now" : " — starting"}`;
+  $("ctx-row").hidden = !contexts;
+  if (contexts) {
+    const served = m.context;
+    const seg = $("ctx-seg");
+    seg.replaceChildren();
+    for (const c of contexts) {
+      const b = el("button", `seg-btn${served === c.tokens ? " on" : ""}`, c.label);
+      b.type = "button";
+      b.title = c.detail;
+      b.disabled = !!(running || installing || s.busy || served === c.tokens);
+      b.addEventListener("click", () => changeContext(m, c));
+      seg.append(b);
+    }
+    const cur = contexts.find((c) => c.tokens === served);
+    $("ctx-note").textContent = cur
+      ? `${cur.label}: ${cur.detail}. Changing it restarts the model on both Sparks.`
+      : `Serving ${fmtCtx(served)}.`;
+  }
+  $("opt-row").hidden = !switches;
+  if (switches) {
+    $("opt-note").textContent = switches.map((x) => `${x.label}: ${x.on ? "on" : "off"}`).join(" · ");
+    $("btn-opts").disabled = !!(running || installing || s.busy);
+    $("btn-opts").onclick = () => openOptions(m);
+  }
+}
+
+async function changeContext(m, c) {
+  const ok = confirm(`Serve ${m.title} at ${c.label}?\n\n${c.label}: ${c.detail}.\n\nThe model restarts on both Sparks with it, and the API can't answer meanwhile. If it won't start at ${c.label}, it comes back as it was.`);
+  if (!ok) return;
+  try {
+    const r = await api("/api/settings", { key: m.key, context: c.tokens });
+    toast(r.restarting ? `Restarting at ${c.label}…` : `Saved: ${c.label}`);
+    if (r.job && status) status.job = r.job;
+    lastLogLen = -1;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, r.restarting ? 800 : 300);
+  } catch (e) { toast(e.message); }
+}
+
+/* Options… on a card (and on the panel for the model serving): its context window and its on/off settings.
+   A model that is serving restarts with them; any other keeps them for the next time it's switched to. */
+let optsFor = null;
+
+function optNeed() { return []; }
+
+function openOptions(m) {
+  optsFor = m.key;
+  const serving = status.active === m.key || status.loading === m.key;
+  $("opts-title").textContent = `${m.title}: options`;
+  $("opts-intro").textContent = serving
+    ? "It's serving now, so saving restarts it on both Sparks with the new settings; the API can't answer meanwhile. If it won't start, it comes back as it was."
+    : "Kept for the next time you switch to it — nothing restarts now.";
+  const body = $("opts-body");
+  body.replaceChildren();
+  const installing = !!(status.install_job && status.install_job.state === "running");
+  if (m.contexts) {
+    const fs = el("fieldset", "opt-group");
+    fs.append(el("legend", "", "Context window"));
+    for (const c of m.contexts) {
+      const l = el("label", "check opt");
+      const r = el("input");
+      r.type = "radio"; r.name = "opt-ctx"; r.value = String(c.tokens); r.checked = c.tokens === m.context;
+      const txt = el("span");
+      txt.append(el("strong", "", c.label), document.createTextNode(` — ${c.detail}`));
+      l.append(r, txt);
+      fs.append(l);
+    }
+    body.append(fs);
+  }
+  if (m.switches) {
+    const fs = el("fieldset", "opt-group");
+    fs.append(el("legend", "", "Settings"));
+    for (const x of m.switches) {
+      const l = el("label", "check opt");
+      const cb = el("input");
+      cb.type = "checkbox"; cb.dataset.sw = x.name; cb.checked = x.on;
+      const adminOnly = x.admin_only && me.role !== "admin";
+      cb.disabled = !x.on && (!x.available || adminOnly);
+      const txt = el("span");
+      txt.append(el("strong", "", x.label));
+      if (x.experimental) txt.append(document.createTextNode(" "), el("span", "tag exp", "Experimental"));
+      txt.append(document.createTextNode(` — ${x.detail}`));
+      if (x.warn) txt.append(el("span", "opt-warn", x.warn));
+      if (!x.on && !x.available && x.why) txt.append(el("span", "opt-why", x.why));
+      else if (!x.on && adminOnly) txt.append(el("span", "opt-why", "Only an admin can turn this on."));
+      if (x.gated_repo) {
+        const a = el("a", "opt-link", "Its terms on Hugging Face ↗");
+        a.href = `https://huggingface.co/${x.gated_repo}`; a.target = "_blank"; a.rel = "noopener noreferrer";
+        txt.append(a);
+      }
+      l.append(cb, txt);
+      fs.append(l);
+      if (!x.installed && !adminOnly) {
+        const b = el("button", "btn ghost small opt-install", installing ? "Installing…" : "Install it");
+        b.type = "button";
+        b.disabled = installing;
+        b.title = "Download and prepare this option on both Sparks (whatever is serving keeps serving).";
+        b.addEventListener("click", (ev) => { ev.preventDefault(); installSwitch(m, x); });
+        const p = el("p"); p.style.margin = "0 0 10px"; p.append(b); fs.append(p);
+      }
+    }
+    body.append(fs);
+  }
+  $("opts-ok").textContent = serving ? "Save and restart" : "Save";
+  $("opts-err").textContent = "";
+  $("opts").showModal();
+}
+
+async function installSwitch(m, x) {
+  const ok = confirm(`Download and prepare ${m.title}: ${x.label}?\n\n${x.detail}\n\nWhatever is serving keeps serving meanwhile; choose ${x.label} in Options… when it has finished.`);
+  if (!ok) return;
+  try {
+    await api("/api/install", { key: m.key, switch: x.name });
+    $("opts").close();
+    lastInstallLogLen = -1;
+    toast(`Installing ${x.label}…`);
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, 800);
+  } catch (e) { $("opts-err").textContent = e.message; }
+}
+
+$("opts-ok").addEventListener("click", async (ev) => {
+  ev.preventDefault();
+  const m = status && status.models[optsFor];
+  if (!m) { $("opts").close(); return; }
+  const body = { key: m.key };
+  const r = $("opts-body").querySelector('input[name="opt-ctx"]:checked');
+  if (r && +r.value !== m.context) body.context = +r.value;
+  const sw = {};
+  for (const cb of $("opts-body").querySelectorAll("input[data-sw]")) {
+    const x = (m.switches || []).find((y) => y.name === cb.dataset.sw);
+    if (x && cb.checked !== x.on) sw[x.name] = cb.checked;
+  }
+  if (Object.keys(sw).length) body.switches = sw;
+  if (body.context === undefined && !body.switches) { $("opts").close(); return; }
+  const btn = $("opts-ok");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/settings", body);
+    $("opts").close();
+    lastLogLen = -1;
+    toast(res.restarting ? `Restarting ${m.title} with the new options…` : `Saved — ${m.title} uses it the next time you switch to it.`);
+    if (res.job && status) status.job = res.job;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, res.restarting ? 800 : 300);
+  } catch (e) {
+    $("opts-err").textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ───────────── settings tab (admin): updates + Hugging Face token ───────────── */
+let updTimer = null;
+let updInfo = null;
+
+async function refreshUpdateBadge() {
+  try {
+    const u = await api("/api/updates");
+    updInfo = u;
+    $("upd-dot").hidden = !u.available;
+  } catch (_) { /* leave the badge hidden */ }
+}
+
+function loadSettings() {
+  loadUpdates();
+  loadHfToken();
+  renderAbout();
+}
+
+async function loadUpdates() {
+  clearTimeout(updTimer);
+  if (activeTab !== "settings") return;
+  let u;
+  try { u = await api("/api/updates"); } catch (e) {
+    if (e.status === 401) return boot();
+    if (e.status) { toast(e.message); return; }
+    $("upd-status").textContent = "Spark Duo is restarting…";
+    updTimer = setTimeout(waitForRestart, 2000);
+    return;
+  }
+  updInfo = u;
+  renderUpdates(u);
+  renderAbout();
+  if (u.busy || (u.last_result && u.last_result.state === "running")) updTimer = setTimeout(loadUpdates, 1500);
+}
+
+function renderUpdates(u) {
+  $("upd-current").textContent = versionLine(u.current, u.released);
+  const st = $("upd-status");
+  const pub = fmtPublished(u.published);
+  if (u.available) st.textContent = `Version ${u.latest} is available${pub ? ` (released ${pub})` : ""}.`;
+  else if (u.latest) st.textContent = `Up to date. The latest release is ${u.latest}.`;
+  else st.textContent = u.last_error || "Not checked yet.";
+  if (u.last_check) st.textContent += ` Last checked ${fmtWhen(u.last_check)}.`;
+  $("upd-check").checked = !!u.check;
+  $("upd-auto").checked = !!u.auto_install;
+  $("upd-auto").disabled = !u.check;
+  $("upd-next").textContent = !u.can_install ? `Automatic installs are off here: ${u.why_not}`
+    : u.check ? `Next check: ${new Date(u.next_check * 1000).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" })}${u.auto_install ? " — a newer version installs right away." : " — you'll see it here."}`
+      : "Weekly checks are off. Use Check now whenever you like.";
+  const inst = $("btn-upd-install");
+  inst.hidden = !u.available;
+  inst.disabled = u.busy || !u.can_install;
+  $("btn-upd-check").disabled = u.busy;
+  const res = $("upd-result");
+  const r = u.last_result;
+  res.hidden = !r;
+  if (r) {
+    const when = r.finished ? ` ${fmtWhen(r.finished)}` : "";
+    res.className = `note slim${r.state === "failed" || r.state === "rolled_back" ? " bad" : ""}`;
+    res.textContent = r.state === "ok" ? `Updated from ${r.from} to ${r.to}${when}.`
+      : r.state === "running" ? `Updating from ${r.from} to ${r.to}…`
+        : r.state === "rolled_back" ? `The update to ${r.to} didn't come up, so ${r.from} was put back${when}. ${r.message || ""}`
+          : `The update to ${r.to} failed${when}: ${r.message || "see the log"}.`;
+  }
+  $("upd-notes-wrap").hidden = !(u.available && u.notes);
+  $("upd-notes").textContent = u.notes || "";
+  const lines = [...(u.log || []).map((l) => `${new Date(l.t * 1000).toLocaleTimeString([], { hour12: false })}  ${l.m}`), ...(u.last_log || [])];
+  $("upd-log").textContent = lines.join("\n") || "Nothing yet.";
+  $("upd-dot").hidden = !u.available;
+}
+
+function renderAbout() {
+  const rows = [
+    ["Version", versionLine(session.version, session.released).replace(/^Version /, "") || "?"],
+    ["Host name", session.hostname || "?"],
+    ["Models offered", status ? String(Object.keys(status.models).length) : "—"],
+    ["Updates from", updInfo ? `github.com/${updInfo.repo}` : "—"],
+  ];
+  $("about").replaceChildren(...rows.map(([k, v]) => {
+    const d = el("div"); d.style.cssText = "display:flex;gap:12px;padding:3px 0;font-size:14px";
+    const kk = el("span", "muted", k + ":"); kk.style.minWidth = "130px"; kk.style.color = "var(--muted)";
+    d.append(kk, el("span", "", v)); return d;
+  }));
+}
+
+async function saveUpdateSettings() {
+  try {
+    const u = await api("/api/updates/settings", { check: $("upd-check").checked, auto_install: $("upd-auto").checked });
+    updInfo = u;
+    renderUpdates(u);
+    toast("Saved.");
+  } catch (e) { toast(e.message); }
+}
+$("upd-check").addEventListener("change", saveUpdateSettings);
+$("upd-auto").addEventListener("change", saveUpdateSettings);
+
+$("btn-upd-check").addEventListener("click", async () => {
+  $("btn-upd-check").disabled = true;
+  try { const u = await api("/api/updates/check", {}); updInfo = u; renderUpdates(u); toast(u.available ? `Version ${u.latest} is available.` : "Up to date."); }
+  catch (e) { toast(e.message); }
+  finally { $("btn-upd-check").disabled = false; }
+});
+
+$("btn-upd-install").addEventListener("click", async () => {
+  if (!confirm("Update Spark Duo now?\n\nIt downloads the new version, checks it, and restarts this page (about a minute). Models keep serving. If the new version doesn't start, the current one is put back.")) return;
+  try {
+    await api("/api/updates/install", {});
+    toast("Updating…");
+    loadUpdates();
+  } catch (e) { toast(e.message); }
+});
+
+async function waitForRestart() {
+  try {
+    const s = await api("/api/session");
+    if (s.version && s.version !== session.version) {
+      toast(`Updated to ${s.version}.`);
+      setTimeout(() => location.reload(), 1200);
+      return;
+    }
+    session = s;
+    loadUpdates();
+  } catch (_) {
+    updTimer = setTimeout(waitForRestart, 2000);
+  }
+}
+
+async function loadHfToken() {
+  try {
+    const r = await api("/api/hf/token");
+    $("hf-token-status").textContent = r.set ? `A token is set (${r.source}).` : "No token is set. Public models don't need one.";
+    $("btn-hf-token-clear").hidden = r.source !== "settings";
+    const st = status || {};
+    const needed = [];
+    for (const m of Object.values(st.models || {}).sort((a, b) => a.order - b.order)) {
+      for (const x of (m.switches || []).filter((y) => y.needs_hf_token)) needed.push({ m, x });
+    }
+    const ul = $("hf-needed");
+    ul.replaceChildren(...needed.map(({ m, x }) => {
+      const li = el("li", "", `${m.title} ▸ ${x.label}${x.on ? " (on)" : ""} — `);
+      if (x.gated_repo) {
+        const a = el("a", "", "accept its terms on Hugging Face ↗");
+        a.href = `https://huggingface.co/${x.gated_repo}`; a.target = "_blank"; a.rel = "noopener noreferrer";
+        li.append(a);
+      } else li.append(document.createTextNode("downloads a gated file"));
+      return li;
+    }));
+    ul.hidden = !needed.length;
+  } catch (e) { if (e.status === 401) boot(); }
+}
+
+$("btn-hf-token").addEventListener("click", async () => {
+  try {
+    await api("/api/hf/token", { token: $("hf-token").value.trim() });
+    $("hf-token").value = "";
+    toast("Saved.");
+    loadHfToken();
+  } catch (e) { toast(e.message); }
+});
+$("btn-hf-token-clear").addEventListener("click", async () => {
+  try { await api("/api/hf/token", { token: "" }); toast("Removed."); loadHfToken(); }
   catch (e) { toast(e.message); }
 });
 

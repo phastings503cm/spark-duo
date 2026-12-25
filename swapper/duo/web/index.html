@@ -46,6 +46,7 @@
         <button class="tab on" data-tab="models" id="tab-models">Models</button>
         <button class="tab" data-tab="connect" id="tab-connect">Connect</button>
         <button class="tab" data-tab="users" id="tab-users" hidden>Users</button>
+        <button class="tab" data-tab="settings" id="tab-settings" hidden>Settings<i class="badge" id="upd-dot" hidden></i></button>
       </nav>
       <nav class="acct" aria-label="Account">
         <span class="who" id="who"></span>
@@ -98,6 +99,27 @@
           </details>
         </section>
 
+        <section class="panel" id="tuning" hidden>
+          <div class="panel-head">
+            <h2>Options</h2>
+            <span class="muted small" id="tuning-sub"></span>
+          </div>
+          <div class="tune" id="ctx-row" hidden>
+            <div>
+              <div class="tune-title">Context window</div>
+              <div class="muted small" id="ctx-note"></div>
+            </div>
+            <div class="seg" id="ctx-seg" role="group" aria-label="Context window"></div>
+          </div>
+          <div class="tune" id="opt-row" hidden>
+            <div>
+              <div class="tune-title">Settings</div>
+              <div class="muted small" id="opt-note"></div>
+            </div>
+            <button class="btn ghost small" id="btn-opts" type="button">Change…</button>
+          </div>
+        </section>
+
         <div class="cards" id="cards"></div>
 
         <p class="muted small">Models are two-Spark recipes from <a href="https://mia-ai.net/models?for=spark%3A2" target="_blank" rel="noopener">mia-ai.net/models?for=spark:2</a>. A switch stops whatever is running on both Sparks, waits for memory, starts the new pair on the head and the worker, checks it answers, and points OpenClaw on both Sparks at it.</p>
@@ -134,6 +156,41 @@
             <thead><tr><th>Username</th><th>Role</th><th>Created</th><th>Last sign-in</th><th></th></tr></thead>
             <tbody id="users-body"></tbody>
           </table>
+        </section>
+      </div>
+      <!-- ── Settings tab (admin) ── -->
+      <div id="pane-settings" hidden>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Updates</h2>
+            <span class="muted small" id="upd-current"></span>
+          </div>
+          <p id="upd-status"></p>
+          <label class="check"><input type="checkbox" id="upd-check"> Check GitHub for a new version every Sunday</label>
+          <label class="check"><input type="checkbox" id="upd-auto"> <span>Install new versions automatically <span class="muted small">— models keep serving; only this page restarts</span></span></label>
+          <p class="muted small" id="upd-next"></p>
+          <div class="row wrap">
+            <button class="btn ghost" id="btn-upd-check">Check now</button>
+            <button class="btn primary" id="btn-upd-install" hidden>Update now</button>
+          </div>
+          <p class="note slim" id="upd-result" hidden></p>
+          <details id="upd-notes-wrap" hidden><summary>What's new</summary><pre class="log notes" id="upd-notes"></pre></details>
+          <details id="upd-log-wrap"><summary>Update log</summary><pre class="log" id="upd-log"></pre></details>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Hugging Face</h2></div>
+          <p class="muted small">Only needed for models that ask you to accept their terms first (gated models), like the GLM-5.3-Flash abliterated weights. Create a token at huggingface.co/settings/tokens with <em>read</em> access; it is kept on this box and sent only to huggingface.co. Accept a gated model's terms on its Hugging Face page with the same account.</p>
+          <ul class="hf-needed" id="hf-needed" hidden></ul>
+          <p id="hf-token-status" class="small"></p>
+          <div class="row wrap">
+            <input id="hf-token" type="password" autocomplete="off" spellcheck="false" placeholder="hf_…" aria-label="Hugging Face token">
+            <button class="btn ghost" id="btn-hf-token">Save</button>
+            <button class="btn ghost danger" id="btn-hf-token-clear" hidden>Remove</button>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>This pair</h2></div>
+          <div id="about"></div>
         </section>
       </div>
     </main>
@@ -182,6 +239,19 @@
       <div class="row end">
         <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
         <button class="btn primary" id="rp-ok" value="ok">Reset</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="opts" class="wide">
+    <form id="opts-form" method="dialog">
+      <h3 id="opts-title">Options</h3>
+      <p class="muted small" id="opts-intro"></p>
+      <div id="opts-body"></div>
+      <p id="opts-err" class="err" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" id="opts-ok" value="ok">Save</button>
       </div>
     </form>
   </dialog>

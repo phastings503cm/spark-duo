@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026.12.25.1
+
+- **Per-model options, in the Spark Swapper style.** Cards now carry an **Options…** dialog and the Models tab an
+  **Options** panel for the serving model, with the same controls as Spark Swapper: a context-window segmented
+  control plus on/off settings. Choice per card: **Abliterated (DERISKED)** for DeepSeek V4.1 Flash 1214
+  (`DERISKED=1`: the `DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw` checkpoint, served as
+  `DeepSeek-V4.1-Flash-1214-DERISKED`, with its own caches and OpenClaw repointed to the `-DERISKED` id) and
+  **Abliterated** for both GLM-5.3-Flash cards (`ABLIT=1`: the gated
+  `GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit` weights; needs a Hugging Face token). Every card offers its
+  context-window choices (`1M`/`512K`/`256K`, `Auto (up to 1M)`, `600K`, …). A switch whose weights aren't on the
+  Sparks yet shows **Install it** in Options… and runs the recipe's own prepare with that option's environment;
+  turning it on before that is refused. Changing an option on the serving model restarts the pair with it (old
+  options come back if it won't start); on any other card it is saved for the next switch. Choices live in
+  `/var/lib/spark-duo/state.json` (`contexts`, `switches`); `POST /api/settings` changes them, `POST /api/install
+  {"key", "switch"}` installs a switch's weights. Only an admin can turn on an abliterated switch.
+- **Settings tab: GitHub releases and self-update.** Admin-only **Settings** tab with **Check now** / **Update now**
+  (plus the weekly Sunday check and automatic install toggles): it asks GitHub for the latest release of
+  `phastings503cm/spark-duo`, downloads `spark-duo-<version>.tar.gz`, checks it against the release's `SHA256SUMS`,
+  compile-checks the new Python, and hands over to `deploy/duo/update.sh` from the new release via `systemd-run`
+  (backup of `/opt/spark-duo`, run the new `deploy/duo/install.sh`, wait for the new version, put the old copy back
+  if it doesn't come up). Models keep serving — only the portal restarts. The tab also holds the **Hugging Face
+  token** (gated weights such as GLM's Abliterated) and lists which options need it. New endpoints: `GET
+  /api/updates`, `POST /api/updates/check`, `/api/updates/install`, `/api/updates/settings`, `GET`/`POST
+  `/api/hf/token`.
+
 ## 2026.12.25
 
 - **No logs from queries.** The pair recipes' engine containers now run with Docker's `--log-driver none` (and the

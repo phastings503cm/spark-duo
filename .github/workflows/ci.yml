@@ -32,7 +32,7 @@ jobs:
         run: |
           node --check swapper/web/app.js
           node --check swapper/duo/web/app.js
-          bash -n deploy/install.sh deploy/update.sh deploy/sign-release.sh install-swapper.sh pull-docker.sh
+          bash -n deploy/install.sh deploy/update.sh deploy/sign-release.sh install-swapper.sh pull-docker.sh deploy/duo/install.sh deploy/duo/update.sh
           bash -n deploy/duo/install.sh
           python - <<'PY'
           import json

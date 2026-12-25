@@ -101,6 +101,56 @@ are the addresses on the Sparks' direct ConnectX link (the recipes' `MASTER`/`FA
 and the worker's ssh target); the worker's OpenClaw uses `worker_openclaw_base` (the head's
 link address) to reach the API.
 
+## Model options (context window and settings)
+
+Each card can offer per-model options, in the same style as Spark Swapper's: an **Options…** button on the card
+opens a dialog with its **Context window** choices (radio buttons) and **Settings** switches (checkboxes with
+their detail, warnings and gated-model link); the Models tab shows an **Options** panel for the model that is
+serving, with a segmented context-window control and a **Change…** button. It comes from the catalog entry:
+
+* `contexts`: `[{tokens, label, detail, env: {KEY: value}}]` — the windows the card can be served at (the entry
+  whose `tokens` equals the card's `context` is the default). Choosing one sets its `env` (e.g. `CONTEXT=…`,
+  `MAX_MODEL_LEN=…`, `CONTEXT_LENGTH=…`).
+* `switches`: `[{name, label, off_label, default, detail, warn?, experimental?, admin_only?, needs_hf_token?,
+  gated_repo?, on: {KEY: value}, off: {KEY: value}, on_fields?, off_fields?, ready?: [{file|dir}]}]` — on/off
+  settings. `on`/`off` set env variables (e.g. `DERISKED=1`, `ABLIT=1`); `on_fields`/`off_fields` merge card
+  fields while it is on (e.g. `served_id` and the OpenClaw model name for DeepSeek's `-DERISKED` checkpoint);
+  `ready` lists the files its weights need before it can be turned on.
+
+Where the recipes have them, the catalog offers:
+
+| Card | Abliterated option | Notes |
+|---|---|---|
+| DeepSeek V4.1 Flash 1214 | **Abliterated (DERISKED)** (`DERISKED=1`) | `Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw` (~198 GiB per Spark, public): same weights with refusals removed; served as `DeepSeek-V4.1-Flash-1214-DERISKED` with its own caches (reuses the packed Engram shards); OpenClaw is repointed to the `-DERISKED` id while on |
+| GLM-5.3-Flash (EXL3, TensorFold) | **Abliterated** (`ABLIT=1`) | `Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit` (~176 GB, **gated**): needs a Hugging Face token whose account accepted its terms (Settings tab); thinking defaults to off, where these weights give their best results |
+| GLM-5.3-Flash (1104 recipe) | **Abliterated** (`ABLIT=1`) | the same gated Ablit checkpoint (~164 GiB, downloaded to `~/.cache/aevonix-glm53/model-ablit` and copied to the worker); thinking defaults to off |
+
+Every card also offers its context-window choices (`1M`/`512K`/`256K` where the recipe takes `CONTEXT`, plus
+`Auto (up to 1M)` for the 1104 recipe, `600K` for the EXL3 vLLM recipe, and the vLLM recipes' `MAX_MODEL_LEN` /
+`CONTEXT_LENGTH`).
+
+Behaviour: changing an option on the model that is serving restarts the pair with it (the old options are put
+back if the new ones won't start); on any other card the choice is saved for the next time it is switched to.
+Turning on a switch whose weights aren't downloaded yet is refused until **Install it** (in Options…) has run —
+that runs the recipe's own `prepare` with the option's environment (it downloads the checkpoint and prepares it on
+both Sparks; whatever is serving keeps serving). Only an admin can turn on an **abliterated** switch.
+
+## Settings tab (admin): updates and Hugging Face
+
+The **Settings** tab (admins only) has two panels:
+
+* **Updates** — Spark Duo asks GitHub for the latest release of `phastings503cm/spark-duo` once a week (Sunday,
+  after 03:00) and can install it automatically; **Check now** and **Update now** do it on demand. An update
+  downloads the release's `spark-duo-<version>.tar.gz`, checks it against the release's `SHA256SUMS`,
+  compile-checks the new Python, and hands over to the release's own `deploy/duo/update.sh` through `systemd-run`:
+  it backs up `/opt/spark-duo`, runs the new `deploy/duo/install.sh` (keeping `/etc/spark-duo`: `duo.json`,
+  logins, certificate), waits for the page to answer with the new version, and restores the backup if it doesn't.
+  Models keep serving; only the portal restarts. "What's new" shows the release notes, and the update log and the
+  last result are kept in `/var/lib/spark-duo/update.log` and `update-result.json`.
+* **Hugging Face** — a read token for gated weights (GLM's Abliterated option). It is stored in
+  `/var/lib/spark-duo/hf_token` (mode 600), sent only to huggingface.co, and passed to the recipe as `HF_TOKEN`
+  while preparing/starting a model that needs it. The panel lists which options on this pair need one.
+
 ## What a swap does to a recipe
 
 Before starting a recipe the engine writes only the settings the catalog manages:
@@ -127,9 +177,13 @@ Everything the page uses is JSON under `X-Duo: 1` (CSRF header) with the session
 
 ```
 GET  /api/session   /api/status   /api/connect   /api/activity   /api/catalog
+GET  /api/updates   /api/hf/token                        (admin)
 POST /api/setup     /api/login    /api/logout
 POST /api/swap {"target": "glm53tf"}   /api/swap/cancel   /api/stop
-POST /api/install {"key": "qwen38tf"}       (admin)
+POST /api/settings {"key": "glm53", "context": 524288, "switches": {"ablit": true}}
+POST /api/install {"key": "qwen38tf"}       (admin; add "switch": "ablit" to install a switch's weights)
+POST /api/updates/check   /api/updates/install   /api/updates/settings {"check": true, "auto_install": true}
+POST /api/hf/token {"token": "hf_…"}        (admin; {"token": ""} removes it)
 ```
 
 ## Tests
@@ -140,4 +194,7 @@ python3 -m unittest tests.test_duo -v
 
 `tests/test_duo.py` covers the catalog rendering, the OpenClaw config rewrite (primary,
 compaction, policy, aliases, API key), the recipe settings merge (`local.sh`, `.env`), the
-install checks, secret masking and served-ID matching.
+install checks, secret masking, served-ID matching, the per-model options (contexts, switches,
+abliterated options and their guards, the settings job) and the updater's version checks, demo
+flow and archive safety; `tests/duo_smoke.py` drives the demo portal's HTTP API end to end
+(including `/api/settings`, `/api/hf/token` and `/api/updates`).

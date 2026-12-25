@@ -69,6 +69,27 @@ def _placeholders(site: dict) -> dict:
     return vals
 
 
+def _deep_merge(base: dict, patch: dict) -> dict:
+    """A copy of `base` with `patch` merged into it, recursing into nested dicts."""
+    out = copy.deepcopy(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def context_label(tokens) -> str:
+    """A context window's short name: 1048576 -> 1M, 524288 -> 512K, 600000 -> 600K."""
+    n = int(tokens or 0)
+    if n >= 1048576 and n % 1048576 == 0:
+        return f"{n // 1048576}M"
+    if n >= 1000:
+        return f"{round(n / 1000)}K"
+    return str(n)
+
+
 def render_catalog(site: dict, catalog: dict | None = None) -> dict:
     """The pair catalog with {{PLACEHOLDER}} values filled from the site config."""
     if catalog is None:
@@ -256,6 +277,16 @@ class PairEngine:
             json.dump(st, fh, indent=2)
         os.replace(tmp, self.state_file)
 
+    def update_state(self, key: str, fn):
+        """Read-modify-write one top-level key of state.json."""
+        st = self.load_state()
+        st[key] = fn(st.get(key))
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, indent=2)
+        os.replace(tmp, self.state_file)
+        self._status_cache = None
+
     def activity(self, msg: str):
         with self._log_lock:
             self._activity.append((time.time(), msg))
@@ -392,19 +423,274 @@ class PairEngine:
             return True
         return bool(worker_c) and any(c in worker_c for c in cs)
 
-    def install_state(self, key: str, fresh: bool = False) -> dict:
-        m = self.models[key]
-        if DEMO:
-            ok = key in ("deepseek1214", "glm53tf")
-            return {"installed": ok, "detail": "" if ok else "not installed"}
+    def _missing_ready(self, entries) -> list[str]:
         missing = []
-        for c in m.get("ready") or []:
+        for c in entries or []:
             c = config_mod.render(c, _placeholders(self.site))
             if "file" in c and not os.path.isfile(c["file"]):
                 missing.append(c["file"])
             elif "dir" in c and not os.path.isdir(c["dir"]):
                 missing.append(c["dir"])
+        return missing
+
+    def install_state(self, key: str, fresh: bool = False) -> dict:
+        m = self.models[key]
+        if DEMO:
+            ok = key in ("deepseek1214", "glm53tf")
+            return {"installed": ok, "detail": "" if ok else "not installed"}
+        missing = self._missing_ready(m.get("ready"))
         return {"installed": not missing, "detail": "; ".join(missing)}
+
+    # ── per-model options: context window and on/off switches ────────────
+    def contexts_of(self, m: dict) -> list[dict]:
+        """The context windows a card offers (its catalog "contexts", placeholders filled)."""
+        return [config_mod.render(c, _placeholders(self.site)) for c in (m.get("contexts") or [])
+                if isinstance(c, dict) and "tokens" in c]
+
+    def switches_of(self, m: dict) -> list[dict]:
+        """The on/off settings a card offers (its catalog "switches", placeholders filled)."""
+        return [config_mod.render(s, _placeholders(self.site)) for s in (m.get("switches") or [])
+                if isinstance(s, dict) and s.get("name")]
+
+    def saved_context(self, key: str):
+        d = self.load_state().get("contexts")
+        v = d.get(key) if isinstance(d, dict) else None
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    def saved_switches(self, key: str) -> dict:
+        d = self.load_state().get("switches")
+        v = d.get(key) if isinstance(d, dict) else None
+        return {k: bool(x) for k, x in v.items() if isinstance(x, bool)} if isinstance(v, dict) else {}
+
+    def effective_model(self, key: str, context=None, switches: dict | None = None,
+                        force_switch: str | None = None) -> dict:
+        """Card `key` with the saved options (or the given test choices) applied: the context window's env
+        settings and the on/off switches' env settings and card fields (served id, OpenClaw name, …)."""
+        base = copy.deepcopy(self.models[key])
+        saved_ctx = self.saved_context(key)
+        want_ctx = context if context is not None else saved_ctx
+        contexts = self.contexts_of(base)
+        profile = None
+        if contexts:
+            profile = next((c for c in contexts if c.get("tokens") == want_ctx), None) \
+                or next((c for c in contexts if c.get("tokens") == base.get("context")), contexts[0])
+            base["context"] = profile["tokens"]
+            env = dict(base.get("env") or {})
+            env.update({str(k): str(v) for k, v in (profile.get("env") or {}).items()})
+            base["env"] = env
+            if isinstance(base.get("env_literal"), dict):
+                for k in (profile.get("env") or {}):
+                    base["env_literal"].pop(k, None)
+        sws = self.switches_of(base)
+        if sws:
+            saved = self.saved_switches(key)
+            on = {}
+            for s in sws:
+                n = s["name"]
+                if switches is not None and isinstance(switches.get(n), bool):
+                    v = switches[n]
+                elif n == force_switch:
+                    v = True
+                elif isinstance(saved.get(n), bool):
+                    v = saved[n]
+                else:
+                    v = bool(s.get("default"))
+                on[n] = v
+                env = dict(base.get("env") or {})
+                env.update({str(k): str(v2) for k, v2 in (s.get("on" if v else "off") or {}).items()})
+                base["env"] = env
+                if isinstance(base.get("env_literal"), dict):
+                    for k in (s.get("on" if v else "off") or {}):
+                        base["env_literal"].pop(k, None)
+                fields = s.get("on_fields" if v else "off_fields") or {}
+                if fields:
+                    base = _deep_merge(base, fields)
+            base["switches_on"] = on
+        return base
+
+    def option_env(self, key: str, context=None, switches: dict | None = None,
+                   force_switch: str | None = None) -> dict[str, str]:
+        """Only the env settings the chosen options add (for the recipe's process environment)."""
+        base = self.models[key]
+        env = {}
+        contexts = self.contexts_of(base)
+        saved_ctx = self.saved_context(key)
+        want_ctx = context if context is not None else saved_ctx
+        if contexts:
+            profile = next((c for c in contexts if c.get("tokens") == want_ctx), None) \
+                or next((c for c in contexts if c.get("tokens") == base.get("context")), contexts[0])
+            env.update({str(k): str(v) for k, v in (profile.get("env") or {}).items()})
+        sws = self.switches_of(base)
+        if sws:
+            eff = self.effective_model(key, context=context, switches=switches, force_switch=force_switch)
+            on = eff.get("switches_on") or {}
+            for s in sws:
+                if on.get(s["name"]):
+                    env.update({str(k): str(v) for k, v in (s.get("on") or {}).items()})
+        return env
+
+    def switch_missing(self, s: dict) -> list[str]:
+        """Files an on/off switch still needs before it can be turned on (its "ready" entries)."""
+        if DEMO:
+            return []
+        return self._missing_ready(s.get("ready"))
+
+    def switch_available(self, s: dict) -> tuple[bool, str]:
+        """Whether switch `s` can be turned on now, and why not when it can't."""
+        missing = self.switch_missing(s)
+        if missing:
+            return False, f"{s.get('label', s['name'])} isn't downloaded yet ({missing[0]}). Install it from Options\u2026 first."
+        if s.get("needs_hf_token") and not self.hf_token():
+            return False, (f"{s.get('label', s['name'])} needs a Hugging Face token: accept its terms and save a read "
+                           "token on the Settings tab first.")
+        return True, ""
+
+    def switch_summary(self, m: dict, on_map: dict) -> list[dict]:
+        out = []
+        for s in self.switches_of(m):
+            n = s["name"]
+            on = bool(on_map.get(n))
+            missing = self.switch_missing(s)
+            available = not missing and not (s.get("needs_hf_token") and not self.hf_token())
+            why = ""
+            if missing:
+                why = "Not downloaded yet — install it here first."
+            elif s.get("needs_hf_token") and not self.hf_token():
+                why = "Needs a Hugging Face token — save one on the Settings tab first."
+            out.append({
+                "name": n, "label": s.get("label", n), "off_label": s.get("off_label") or f"{s.get('label', n)}: off",
+                "default": bool(s.get("default")), "on": on, "detail": s.get("detail", ""),
+                "warn": s.get("warn", ""), "experimental": bool(s.get("experimental")),
+                "admin_only": bool(s.get("admin_only")), "needs_hf_token": bool(s.get("needs_hf_token")),
+                "gated_repo": s.get("gated_repo"), "installed": not missing, "available": available, "why": why,
+            })
+        return out
+
+    def _describe_settings(self, m: dict, old_eff: dict, new_eff: dict, changed_sw: dict) -> str:
+        parts = []
+        if new_eff.get("context") != old_eff.get("context"):
+            parts.append(f"context {context_label(new_eff.get('context'))}")
+        for n, v in changed_sw.items():
+            s = next((x for x in self.switches_of(m) if x["name"] == n), None)
+            label = (s.get("label") if s else n) or n
+            if not v:
+                label = (s.get("off_label") if s else None) or f"{label}: off"
+            parts.append(label)
+        return ", ".join(parts) or "settings"
+
+    def begin_settings(self, key: str, context=None, switches: dict | None = None) -> Job | None:
+        """Change a card's context window and/or on/off switches. The choice is saved; when that model is the
+        one serving, it restarts with it as a job (the old settings come back if the new ones won't start).
+        Returns None when there is nothing to restart: the model isn't serving (the choice applies the next
+        time it's switched to) or already serves those settings."""
+        m = self.models.get(key)
+        if not m:
+            raise ValueError("Unknown model.")
+        contexts = self.contexts_of(m)
+        offered = {s["name"]: s for s in self.switches_of(m)}
+        if context is not None:
+            if not contexts:
+                raise ValueError(f"{m['title']}'s context window can't be changed here.")
+            if not any(c.get("tokens") == context for c in contexts):
+                labels = " or ".join(c.get("label") or context_label(c["tokens"]) for c in contexts)
+                raise ValueError(f"{m['title']} can be served at {labels} only.")
+        switches = dict(switches or {})
+        for name, on in switches.items():
+            if name not in offered:
+                raise ValueError(f"{m['title']} has no setting called {name!r}." if offered
+                                 else f"{m['title']} has no settings to change here.")
+            if not isinstance(on, bool):
+                raise ValueError(f"Say true or false for {name}.")
+        if context is None and not switches:
+            raise ValueError("Nothing to change.")
+        old_eff = self.effective_model(key)
+        old_on = dict(old_eff.get("switches_on") or {})
+        changed = {n: v for n, v in switches.items() if bool(old_on.get(n)) != v}
+        new_on = {**old_on, **switches}
+        for n, v in changed.items():
+            if v:
+                ok, why = self.switch_available(offered[n])
+                if not ok:
+                    raise ValueError(f"{m['title']}: {why}")
+        new_ctx = context if context is not None else old_eff.get("context")
+        moved_ctx = context is not None and context != old_eff.get("context")
+        new_eff = self.effective_model(key, context=new_ctx, switches=new_on)
+        if not moved_ctx and not changed:
+            return None
+        if self.job and self.job.state == "running":
+            raise RuntimeError("A swap is already in progress.")
+        st = self.status(fresh=True)
+        serving = key in (st.get("active"), st.get("loading"))
+        old_saved_ctx = self.saved_context(key)
+        old_saved_sw = self.saved_switches(key)
+        if serving and not self._swap_lock.acquire(blocking=False):
+            raise RuntimeError("A swap is already in progress.")
+        try:
+            if context is not None:
+                self.update_state("contexts", lambda d: {**(d if isinstance(d, dict) else {}), key: int(new_ctx)})
+            self.update_state("switches", lambda d: {**(d if isinstance(d, dict) else {}), key: new_on})
+            what = self._describe_settings(m, old_eff, new_eff, changed)
+            if not serving:
+                if moved_ctx or changed:
+                    self.activity(f"{m['title']}: {what} \u2014 it applies the next time it's switched to")
+                return None
+            steps = ["prepare", "stop", "memory", "start", "verify", "openclaw", "rollback"]
+            labels = {"prepare": "Getting ready", "stop": "Stopping the current model on both Sparks",
+                      "memory": "Waiting for memory on both Sparks", "start": "Reloading with the new options",
+                      "verify": "Checking it answers", "openclaw": "Pointing OpenClaw (both Sparks) at it",
+                      "rollback": "Restoring the previous options"}
+            job = Job(key, key, steps)
+            for s in job.steps:
+                s["label"] = labels.get(s["key"], s["label"])
+            job.kind = "settings"
+            job.force_restart = True
+            job.change = what
+            job.prev_choices = {"context": old_saved_ctx, "switches": old_saved_sw}
+            self.job = job
+            threading.Thread(target=self._run_swap, args=(job,), daemon=True).start()
+            return job
+        except Exception:
+            if serving:
+                self._swap_lock.release()
+            raise
+
+    def hf_token_source(self) -> tuple[str | None, str | None]:
+        """The Hugging Face token gated weights use: the one saved here, else the service's HF_TOKEN, else the
+        box user's own `hf auth login` token file."""
+        try:
+            with open(os.path.join(self.state_dir, "hf_token"), encoding="utf-8") as fh:
+                tok = fh.read().strip()
+        except OSError:
+            tok = ""
+        if tok:
+            return tok, "settings"
+        if os.environ.get("HF_TOKEN"):
+            return os.environ["HF_TOKEN"].strip(), "environment"
+        try:
+            with open(os.path.join(self.home, ".cache", "huggingface", "token"), encoding="utf-8") as fh:
+                tok = fh.read().strip()
+        except OSError:
+            tok = ""
+        if tok:
+            return tok, "hf-cli"
+        return None, None
+
+    def hf_token(self) -> str | None:
+        return self.hf_token_source()[0]
+
+    def set_hf_token(self, token: str | None):
+        path = os.path.join(self.state_dir, "hf_token")
+        if token:
+            tmp = path + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(token.strip() + "\n")
+            os.replace(tmp, path)
+        else:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def status(self, fresh: bool = False) -> dict:
         now = time.time()
@@ -433,29 +719,39 @@ class PairEngine:
             worker_oc = self.openclaw_cfg("worker") if worker_ok else {}
         active = None
         models = {}
+        effs = {}
         for key, m in self.models.items():
-            healthy = self.serves(m, served)
+            eff = self.effective_model(key)
+            effs[key] = eff
+            healthy = self.serves(eff, served)
             running = self.model_running(key, head_c, worker_c) or healthy
             if healthy:
                 active = key
             inst = self.install_state(key)
             meas = measured.get(key) if isinstance(measured, dict) else None
+            contexts = self.contexts_of(m)
+            sws = self.switches_of(m)
+            on_map = eff.get("switches_on") or {}
             models[key] = {
                 "key": key, "title": m["title"], "tagline": m.get("tagline", ""),
                 "engine": m.get("engine", ""), "repo": m.get("repo"),
-                "context": m.get("context"), "vision": bool(m.get("vision")),
+                "context": eff.get("context"), "vision": bool(m.get("vision")),
                 "experimental": bool(m.get("experimental")), "notes": m.get("notes") or [],
-                "served_id": m["served_id"], "containers": m.get("containers") or [],
+                "served_id": eff["served_id"], "containers": m.get("containers") or [],
                 "order": m.get("order", 9), "perf": m.get("perf"),
                 "installed": inst["installed"], "install_detail": inst["detail"],
                 "running": running, "healthy": healthy,
                 "measured": meas, "eta": m.get("start_timeout_s"),
                 "prepare_note": m.get("prepare_note"),
-                "openclaw_provider": (m.get("openclaw") or {}).get("provider"),
+                "openclaw_provider": (eff.get("openclaw") or {}).get("provider"),
+                "contexts": [{"tokens": c["tokens"], "label": c.get("label") or context_label(c["tokens"]),
+                              "detail": c.get("detail", "")} for c in contexts] or None,
+                "switches": self.switch_summary(m, on_map) if sws else None,
+                "switches_on": on_map or None,
             }
             self._active = active
         loading = [k for k, v in models.items() if v["running"] and not v["healthy"]]
-        ref_by_key = {k: f"{(m.get('openclaw') or {}).get('provider')}/{m['served_id']}" for k, m in self.models.items()}
+        ref_by_key = {k: f"{(effs[k].get('openclaw') or {}).get('provider')}/{effs[k]['served_id']}" for k in effs}
         out = {
             "active": active,
             "loading": loading[0] if loading and not active else None,
@@ -543,7 +839,7 @@ class PairEngine:
         the catalog manages; local.sh is written whole when missing, else its managed
         keys are replaced in place.
         """
-        m = self.models[key]
+        m = self.effective_model(key)
         wrote = []
         vals = _placeholders(self.site)
         for rel, text in (m.get("config_files") or {}).items():
@@ -734,7 +1030,7 @@ class PairEngine:
 
     # ── starting ─────────────────────────────────────────────────────────
     def start_model(self, key: str, job: Job):
-        m = self.models[key]
+        m = self.effective_model(key)
         d = m["dir"]
         if not os.path.isdir(d) or not os.path.isfile(os.path.join(d, "start.sh")):
             raise SwapFailed(f"{m['title']} isn't installed (no recipe at {d}). Press Install first.")
@@ -746,8 +1042,12 @@ class PairEngine:
             "WORKER": f"{self.worker['user']}@{self.worker['link_ip']}",
             "FABRIC_PEER": self.worker["link_ip"],
             "WAIT_TIMEOUT": str(min(int(m.get("start_timeout_s") or 3600), 3300)),
+            **self.option_env(key),
             **PRIVACY_ENV,
         }
+        tok = self.hf_token()
+        if tok:
+            env_extra["HF_TOKEN"] = tok
         argv, penv = self.as_user(cmd, env_extra)
         logfile = os.path.join(self.state_dir, f"start-{key}-{job.id}.log")
         job.say(f"{' '.join(cmd)} in {d}  (PORT={self.api_port}, worker {self.worker['ssh']})")
@@ -758,7 +1058,7 @@ class PairEngine:
         self._wait_ready(key, job, timeout, proc, logfile)
 
     def _wait_ready(self, key: str, job: Job, timeout: float, proc, logfile: str):
-        m = self.models[key]
+        m = self.effective_model(key)
         t0 = time.time()
         pos = 0
         last_beat = t0
@@ -820,7 +1120,7 @@ class PairEngine:
 
     # ── verify ───────────────────────────────────────────────────────────
     def verify(self, key: str, job: Job):
-        m = self.models[key]
+        m = self.effective_model(key)
         s = self.served()
         if not self.serves(m, s):
             raise SwapFailed(f"The API on :{self.api_port} answers {s.get('id') if s else 'nothing'}, not {m['served_id']}.")
@@ -850,7 +1150,7 @@ class PairEngine:
 
     # ── OpenClaw on both Sparks ──────────────────────────────────────────
     def openclaw_point_to(self, key: str, job: Job):
-        m = self.models[key]
+        m = self.effective_model(key)
         ref = f"{(m.get('openclaw') or {}).get('provider')}/{m['served_id']}"
         # head
         job.say(f"OpenClaw (head): → {ref}")
@@ -942,12 +1242,24 @@ class PairEngine:
         job.say(out or f"OpenClaw config validate rc={rc}")
 
     # ── the swap ─────────────────────────────────────────────────────────
+    def _check_switches(self, key: str):
+        """Raise NotInstalled when a switch chosen on card `key` can't be served (weights missing, no HF token)."""
+        m = self.models[key]
+        eff = self.effective_model(key)
+        on = eff.get("switches_on") or {}
+        for s in self.switches_of(m):
+            if on.get(s["name"]):
+                ok, why = self.switch_available(s)
+                if not ok:
+                    raise NotInstalled(f"{m['title']}: {why}")
+
     def begin_swap(self, target: str) -> Job:
         if target not in self.models:
             raise ValueError("unknown model")
         inst = self.install_state(target, fresh=True)
         if not inst["installed"]:
             raise NotInstalled(f"{self.models[target]['title']} isn't installed yet ({inst['detail']}). Install it first.")
+        self._check_switches(target)
         if not self._swap_lock.acquire(blocking=False):
             raise RuntimeError("A swap is already in progress.")
         try:
@@ -979,11 +1291,12 @@ class PairEngine:
 
     def _run_swap(self, job: Job):
         target, source = job.target, job.source
+        force = bool(getattr(job, "force_restart", False))
         cur = None
         try:
             cur = "prepare"; job.step(cur, "running")
             self.preflight(target, job)
-            already = self.status(fresh=True)["active"] == target
+            already = (not force) and self.status(fresh=True)["active"] == target
             job.step(cur, "done")
 
             cur = "stop"; job.step(cur, "running")
@@ -994,6 +1307,8 @@ class PairEngine:
                     running.append(k)
             if not already and (st["models"].get(target, {}).get("running")):
                 running.append(target)            # half-loaded target: start clean
+            if force:
+                job.say(f"Reloading {self.models[target]['title']} with: {getattr(job, 'change', 'new options')}")
             if not running:
                 job.say("Nothing else is running on the pair.")
             for k in running:
@@ -1028,8 +1343,11 @@ class PairEngine:
                 oc_note = f"The model is serving, but OpenClaw wasn't fully repointed: {e}"
 
             self.save_state(desired=target, last_swap={"to": target, "from": source, "at": time.time(), "ok": True})
-            self.activity(f"Switched the pair to {self.models[target]['title']}" + (
-                f" (from {self.models[source]['title']})" if source in self.models else ""))
+            if force:
+                self.activity(f"Changed {self.models[target]['title']}'s options: {getattr(job, 'change', 'new settings')}")
+            else:
+                self.activity(f"Switched the pair to {self.models[target]['title']}" + (
+                    f" (from {self.models[source]['title']})" if source in self.models else ""))
             job.state = "done"
             job.note = oc_note
         except Exception as e:  # noqa: BLE001
@@ -1040,14 +1358,66 @@ class PairEngine:
             job.error = msg
             job.state = "failed"
             self.save_state(last_swap={"to": target, "from": source, "at": time.time(), "ok": False, "error": msg})
-            self.activity(f"Switching the pair to {self.models[target]['title']} failed: {msg}")
-            if source and source != target and cur in ("memory", "start", "verify"):
+            title = self.models[target]["title"]
+            self.activity(f"{'Changing options of' if force else 'Switching the pair to'} {title} failed: {msg}")
+            if force:
+                if cur in ("memory", "start", "verify"):
+                    self._rollback_settings(job, target)
+                else:
+                    self._restore_choices(target, getattr(job, "prev_choices", {}) or {})
+            elif source and source != target and cur in ("memory", "start", "verify"):
                 self._rollback(job, source)
         finally:
             job.finished = time.time()
             self._status_cache = None
             self._swap_lock.release()
             job.say("— swap finished —")
+
+    def _restore_choices(self, key: str, prev: dict):
+        ctx_prev = prev.get("context")
+        sw_prev = prev.get("switches") or {}
+
+        def putc(d):
+            d = dict(d) if isinstance(d, dict) else {}
+            if ctx_prev is None:
+                d.pop(key, None)
+            else:
+                d[key] = ctx_prev
+            return d
+
+        def puts(d):
+            d = dict(d) if isinstance(d, dict) else {}
+            if sw_prev:
+                d[key] = sw_prev
+            else:
+                d.pop(key, None)
+            return d
+
+        self.update_state("contexts", putc)
+        self.update_state("switches", puts)
+
+    def _rollback_settings(self, job: Job, key: str):
+        job.step("rollback", "running")
+        job.say(f"Restoring {self.models[key]['title']}'s previous options…")
+        try:
+            self._restore_choices(key, getattr(job, "prev_choices", {}) or {})
+            for k, v in self.status(fresh=True)["models"].items():
+                if v["running"]:
+                    self.stop_model(k, job)
+            self.wait_memory(key, job)
+            self.start_model(key, job)
+            self.verify(key, job)
+            try:
+                self.openclaw_point_to(key, job)
+            except SwapFailed as e:
+                job.say(f"⚠ {e}")
+            job.step("rollback", "done")
+            job.note = f"{self.models[key]['title']} is serving again with its previous options."
+            self.save_state(desired=key)
+            self.activity(f"Restored {self.models[key]['title']}'s previous options")
+        except Exception as e:  # noqa: BLE001
+            job.step("rollback", "failed", str(e))
+            job.say(f"✗ Rollback failed too: {e}")
 
     def _rollback(self, job: Job, source: str):
         job.step("rollback", "running")
@@ -1074,6 +1444,13 @@ class PairEngine:
         m = self.models[key]
         if not os.path.isdir(m["dir"]) or not os.path.isfile(os.path.join(m["dir"], "start.sh")):
             raise SwapFailed(f"{m['title']} isn't installed (no recipe at {m['dir']}). Press Install first.")
+        eff = self.effective_model(key)
+        on = eff.get("switches_on") or {}
+        for s in self.switches_of(m):
+            if on.get(s["name"]):
+                ok, why = self.switch_available(s)
+                if not ok:
+                    raise SwapFailed(f"{m['title']}: {why}")
         if self.worker_containers() is None:
             raise SwapFailed(f"Worker Spark {self.worker['host']} ({self.worker['ssh']}) is not reachable over ssh.")
         h = self.mem_available()
@@ -1099,13 +1476,21 @@ class PairEngine:
             self._swap_lock.release()
 
     # ── install / prepare ────────────────────────────────────────────────
-    def begin_install(self, key: str) -> Job:
+    def begin_install(self, key: str, switch: str | None = None) -> Job:
         if key not in self.models:
             raise ValueError("unknown model")
+        if switch:
+            sw = next((s for s in self.switches_of(self.models[key]) if s["name"] == switch), None)
+            if not sw:
+                raise ValueError(f"{self.models[key]['title']} has no setting called {switch!r}.")
+            if sw.get("needs_hf_token") and not self.hf_token():
+                raise RuntimeError(f"{sw.get('label', switch)} needs a Hugging Face token: accept its terms and "
+                                   "save a read token on the Settings tab first.")
         if not self._install_lock.acquire(blocking=False):
             raise RuntimeError("An install is already in progress.")
         try:
-            job = Job(f"install:{key}", None, ["requires", "fetch", "check"])
+            job = Job(f"install:{key}" + (f":{switch}" if switch else ""), None, ["requires", "fetch", "check"])
+            job.switch = switch
             self.install_job = job
             threading.Thread(target=self._run_install, args=(job, key), daemon=True).start()
             return job
@@ -1115,6 +1500,8 @@ class PairEngine:
 
     def _run_install(self, job: Job, key: str):
         m = self.models[key]
+        switch = getattr(job, "switch", None)
+        sw = next((s for s in self.switches_of(m) if s["name"] == switch), None) if switch else None
         cur = "requires"
         try:
             job.step(cur, "running")
@@ -1135,23 +1522,39 @@ class PairEngine:
             job.step(cur, "running")
             self.write_model_config(key, job)
             self.ensure_exports(job)
-            prep = m.get("prepare")
+            prep = (sw or {}).get("prepare") or m.get("prepare")
             if prep:
-                argv, env = self.as_user(list(prep), {"PORT": self.api_port, **PRIVACY_ENV})
+                env_extra = {
+                    "PORT": self.api_port,
+                    "WORKER": f"{self.worker['user']}@{self.worker['link_ip']}",
+                    "FABRIC_PEER": self.worker["link_ip"],
+                    **self.option_env(key, force_switch=switch),
+                    **PRIVACY_ENV,
+                }
+                tok = self.hf_token()
+                if tok:
+                    env_extra["HF_TOKEN"] = tok
+                argv, env = self.as_user(list(prep), env_extra)
                 job.say(f"$ {' '.join(prep)}   (in {d}, as {self.user})")
-                if m.get("prepare_note"):
-                    job.say(m["prepare_note"])
+                note = (sw or {}).get("prepare_note") or m.get("prepare_note")
+                if note:
+                    job.say(note)
                 rc, _ = self._stream(job, argv, cwd=d, env=env, timeout=6 * 3600)
                 if rc != 0:
                     raise SwapFailed(f"{' '.join(prep[:2])} failed (exit {rc}). The log above says why.")
             job.step(cur, "done")
             cur = "check"
             job.step(cur, "running")
-            inst = self.install_state(key, fresh=True)
-            if not inst["installed"]:
-                raise SwapFailed(f"Still not ready after prepare: {inst['detail']}")
+            if sw is not None:
+                missing = self.switch_missing(sw)
+                if missing:
+                    raise SwapFailed(f"Still not ready after prepare: {missing[0]}")
+            else:
+                inst = self.install_state(key, fresh=True)
+                if not inst["installed"]:
+                    raise SwapFailed(f"Still not ready after prepare: {inst['detail']}")
             job.step(cur, "done")
-            self.activity(f"Installed {m['title']} on the pair")
+            self.activity(f"Installed {m['title']}" + (f" · {sw.get('label', switch)}" if sw else "") + " on the pair")
             job.state = "done"
         except Exception as e:  # noqa: BLE001
             msg = str(e) if isinstance(e, SwapFailed) else f"{type(e).__name__}: {e}"

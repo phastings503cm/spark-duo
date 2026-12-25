@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 sys.path.insert(0, str(ROOT))
 import pair as duo_engine  # noqa: E402
+import duo_updater  # noqa: E402
 from pair import DUO_CONF_DEFAULT, DUO_STATE_DEFAULT  # noqa: E402
 
 STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
@@ -203,6 +204,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30
     sys_version = ""
     eng: duo_engine.PairEngine
+    upd: duo_updater.DuoUpdater
 
     def log_message(self, fmt, *args):
         if not self.path.startswith("/api/status"):
@@ -298,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 "setup_needed": not any_user(),
                 "user": u["username"] if u else None,
                 "role": u["role"] if u else None,
-                "version": VERSION, "demo": DEMO,
+                "version": VERSION, "released": duo_updater.release_date(VERSION), "demo": DEMO,
                 "hostname": self.eng.head["host"] if not DEMO else "spark-demo",
             })
         user = self._user()
@@ -314,6 +316,15 @@ class Handler(BaseHTTPRequestHandler):
                 if self.eng.install_job and (self.eng.install_job.state == "running"
                                              or time.time() - (self.eng.install_job.finished or 0) < 900) else None,
             })
+        if path == "/api/updates":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            return self._json(200, self.upd.info())
+        if path == "/api/hf/token":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            tok, source = self.eng.hf_token_source()
+            return self._json(200, {"set": bool(tok), "source": source})
         if path == "/api/activity":
             return self._json(200, {"lines": self.eng.activity_tail(200)})
         if path == "/api/connect":
@@ -416,15 +427,77 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/install":
             key = str(body.get("key", ""))
+            switch = body.get("switch")
+            if switch is not None and not (isinstance(switch, str) and 0 < len(switch) <= 64):
+                return self._json(400, {"error": "switch names one of the card's settings."})
             if not is_admin:
                 return self._json(403, {"error": "Admin only."})
             try:
-                job = self.eng.begin_install(key)
+                job = self.eng.begin_install(key, switch)
             except ValueError:
                 return self._json(400, {"error": "Unknown model."})
             except RuntimeError as e:
                 return self._json(409, {"error": str(e)})
             return self._json(202, {"ok": True, "job": job.to_dict()})
+
+        if path == "/api/settings":
+            # A card's context window and switches together: {key, context?: tokens, switches?: {name: bool}}.
+            key = str(body.get("key", ""))
+            context = body.get("context")
+            if context is not None and (isinstance(context, bool) or not isinstance(context, int)):
+                return self._json(400, {"error": "context is a number of tokens."})
+            switches = body.get("switches")
+            if switches is not None and not (isinstance(switches, dict) and len(switches) <= 16
+                                             and all(isinstance(k, str) and isinstance(v, bool)
+                                                     for k, v in switches.items())):
+                return self._json(400, {"error": "switches maps each setting's name to true or false."})
+            m = self.eng.models.get(key)
+            guarded = [s.get("label", s["name"]) for s in (self.eng.switches_of(m) if m else [])
+                       if s.get("admin_only") and (switches or {}).get(s["name"]) is True]
+            if guarded and not is_admin:
+                # e.g. the abliterated weights: a setting that changes what the model will answer, not how fast
+                return self._json(403, {"error": f"Only an admin can turn on {', '.join(guarded)}."})
+            try:
+                job = self.eng.begin_settings(key, context=context, switches=switches)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            if job is None:
+                eff = self.eng.effective_model(key)
+                return self._json(200, {"ok": True, "restarting": False, "context": eff.get("context"),
+                                        "switches": eff.get("switches_on") or {}})
+            return self._json(202, {"ok": True, "restarting": True, "job": job.to_dict()})
+
+        if path == "/api/updates/check":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            return self._json(200, self.upd.check())
+
+        if path == "/api/updates/install":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            try:
+                self.upd.install()
+            except duo_updater.UpdateError as e:
+                return self._json(409, {"error": str(e)})
+            return self._json(202, {"ok": True})
+
+        if path == "/api/updates/settings":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            self.upd.set_settings(check=body.get("check"), auto_install=body.get("auto_install"))
+            return self._json(200, self.upd.info())
+
+        if path == "/api/hf/token":
+            if not is_admin:
+                return self._json(403, {"error": "Admin only."})
+            token = body.get("token")
+            if token is not None and not isinstance(token, str):
+                return self._json(400, {"error": "token is a string."})
+            self.eng.set_hf_token((token or "").strip() or None)
+            tok, source = self.eng.hf_token_source()
+            return self._json(200, {"ok": True, "set": bool(tok), "source": source})
 
         if path == "/api/password":
             cur = str(body.get("current", ""))
@@ -570,8 +643,11 @@ def main():
         site = DEMO_SITE
     eng = duo_engine.PairEngine(site, state_dir=str(STATE))
     Handler.eng = eng
+    updater = duo_updater.DuoUpdater(eng, state_dir=STATE, port=PORT, app_dir=ROOT, demo=DEMO)
+    Handler.upd = updater
     if not DEMO:
         threading.Thread(target=_reconcile, args=(eng,), daemon=True).start()
+        threading.Thread(target=updater.loop, daemon=True).start()
     eng.status()
 
     httpd = TLSServer((BIND, PORT), Handler)

@@ -41,7 +41,7 @@
       "prepare": [
         "bash",
         "-lc",
-        "if [ ! -f \"$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw/config.json\" ]; then hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw --local-dir \"$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw\"; fi; bash ./scripts/prepare.sh"
+        "d=\"${MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw}\"; if [ ! -f \"$d/config.json\" ]; then hf download \"Mia-AiLab/$(basename \"$d\")\" --local-dir \"$d\"; fi; bash ./scripts/prepare.sh"
       ],
       "prepare_note": "TensorFold has no ready-marker; prepare.sh runs on demand (builds the engine image, syncs weights, packs Engram, AOT assets).",
       "ready": [
@@ -59,7 +59,73 @@
         }
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "the model's full 1M window per request (the recipe's default); the shared 1.5M-token KV pool is unchanged",
+          "env": {
+            "CONTEXT": "1048576"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "caps one request at 512K tokens; the shared 1.5M-token KV pool still takes its memory. The first start after a change re-prepares the window's assets.",
+          "env": {
+            "CONTEXT": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps one request at 256K tokens; the shared 1.5M-token KV pool still takes its memory. The first start after a change re-prepares the window's assets.",
+          "env": {
+            "CONTEXT": "262144"
+          }
+        }
+      ],
+      "switches": [
+        {
+          "name": "derisked",
+          "label": "Abliterated (DERISKED)",
+          "off_label": "Stock weights",
+          "default": false,
+          "admin_only": true,
+          "experimental": true,
+          "detail": "Serves the recipe's abliterated checkpoint, Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw (DERISKED=1): the same DeepSeek V4.1 Flash 1214 EXL3 2.9-bit weights with the refusal direction removed, served as DeepSeek-V4.1-Flash-1214-DERISKED with its own caches on both Sparks (it reuses the packed Engram shards). Needs its own ~198 GiB checkpoint on each Spark and its own prepared assets: install it from Options\u2026 first (whatever is serving keeps serving). OpenClaw is repointed to the -DERISKED id while it is on.",
+          "warn": "This model has had its safety refusals removed. The DERISKED checkpoint is public on Hugging Face (no token needed). The first start after turning it on runs the recipe's prepare for it (syncs the checkpoint to the worker and builds the window's assets).",
+          "on": {
+            "DERISKED": "1",
+            "MODEL_DIR": "{{HOME}}/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+            "WORKER_MODEL_DIR": "{{HOME}}/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw"
+          },
+          "off": {
+            "DERISKED": "0"
+          },
+          "on_fields": {
+            "served_id": "DeepSeek-V4.1-Flash-1214-DERISKED",
+            "openclaw": {
+              "name": "DeepSeek V4.1 Flash 1214 DERISKED (2x Spark)"
+            },
+            "served_match": [
+              "DeepSeek-V4.1-Flash-1214-DERISKED"
+            ]
+          },
+          "off_fields": {
+            "served_id": "DeepSeek-V4.1-Flash-1214",
+            "openclaw": {
+              "name": "DeepSeek V4.1 Flash 1214 (2x Spark)"
+            }
+          },
+          "ready": [
+            {
+              "file": "{{HOME}}/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw/config.json"
+            }
+          ]
+        }
+      ]
     },
     "glm53tf": {
       "order": 2,
@@ -120,7 +186,68 @@
         }
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "the checkpoint's native 1M window with the default fp8 KV cache; start.sh falls back to the largest window that fits when the memory budget is smaller",
+          "env": {
+            "CONTEXT": "1048576"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "caps each stream at 512K tokens; leaves more of the shared pool to other streams and the prompt cache",
+          "env": {
+            "CONTEXT": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps each stream at 256K tokens; the lightest on the pool",
+          "env": {
+            "CONTEXT": "262144"
+          }
+        }
+      ],
+      "switches": [
+        {
+          "name": "ablit",
+          "label": "Abliterated",
+          "off_label": "Stock weights",
+          "default": false,
+          "admin_only": true,
+          "experimental": true,
+          "needs_hf_token": true,
+          "gated_repo": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit",
+          "detail": "Serves the recipe's abliterated weights (ABLIT=1): Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit at the recipe's pinned revision \u2014 the same GLM-5.3-Flash EXL3 checkpoint with the refusal direction projected out of layers 15\u201343's attention output projections. Needs the ~176 GB Ablit checkpoint in this Spark's Hugging Face cache and on the worker: install it from Options\u2026 first. With ABLIT=1 the recipe defaults thinking to off, which gives these weights their best results.",
+          "warn": "This model has had its safety refusals removed. The Ablit weights are gated on Hugging Face: accept their Responsible Use Agreement with the account behind the token, then save a read token on the Settings tab.",
+          "on": {
+            "ABLIT": "1"
+          },
+          "off": {
+            "ABLIT": "0"
+          },
+          "on_fields": {
+            "openclaw": {
+              "name": "GLM-5.3 Flash (2x Spark) \u00b7 abliterated"
+            }
+          },
+          "off_fields": {
+            "openclaw": {
+              "name": "GLM-5.3 Flash (2x Spark)"
+            }
+          },
+          "ready": [
+            {
+              "file": "{{HOME}}/.cache/huggingface/hub/models--Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit/snapshots/57edefd2f5d9b371c8345883304d5af68b52fa24/config.json"
+            }
+          ]
+        }
+      ]
     },
     "glm53": {
       "order": 3,
@@ -174,7 +301,71 @@
         }
       ],
       "start_timeout_s": 5400,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "Auto (up to 1M)",
+          "detail": "the recipe's default: the first start tries 1,048,576 tokens and falls back to the largest window the ranks' memory allows (remembered in .state/context-fit.tsv)",
+          "env": {
+            "CONTEXT": "auto",
+            "CONTEXT_MAX": "1048576"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "a fixed 512K cap per request; the shared KV page pool itself is unchanged",
+          "env": {
+            "CONTEXT": "524288",
+            "CONTEXT_MAX": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "a fixed 256K cap per request; the lightest",
+          "env": {
+            "CONTEXT": "262144",
+            "CONTEXT_MAX": "262144"
+          }
+        }
+      ],
+      "switches": [
+        {
+          "name": "ablit",
+          "label": "Abliterated",
+          "off_label": "Stock weights",
+          "default": false,
+          "admin_only": true,
+          "experimental": true,
+          "needs_hf_token": true,
+          "gated_repo": "Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit",
+          "detail": "Serves the recipe's abliterated weights (ABLIT=1): Mia-AiLab/GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit at the recipe's pinned revision \u2014 the same GLM-5.3-Flash EXL3 checkpoint with the refusal direction projected out of layers 15\u201343's attention output projections. Needs the ~164 GiB Ablit checkpoint downloaded into ~/.cache/aevonix-glm53/model-ablit on the head and copied to the worker: install it from Options\u2026 first. With ABLIT=1 the recipe defaults thinking to off, which gives these weights their best results; copying ids, hashes or numbers exactly is best with thinking on.",
+          "warn": "This model has had its safety refusals removed. The Ablit weights are gated on Hugging Face: accept their Responsible Use Agreement with the account behind the token, then save a read token on the Settings tab.",
+          "on": {
+            "ABLIT": "1"
+          },
+          "off": {
+            "ABLIT": "0"
+          },
+          "on_fields": {
+            "openclaw": {
+              "name": "GLM-5.3 Flash (2x Spark, 1104 recipe) \u00b7 abliterated"
+            }
+          },
+          "off_fields": {
+            "openclaw": {
+              "name": "GLM-5.3 Flash (2x Spark)"
+            }
+          },
+          "ready": [
+            {
+              "file": "{{HOME}}/.cache/aevonix-glm53/model-ablit/config.json"
+            }
+          ]
+        }
+      ]
     },
     "qwen38tf": {
       "order": 4,
@@ -231,7 +422,25 @@
         }
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "the recipe's default: up to 1,048,576 tokens per request with YaRN rotary scaling past the native 262K",
+          "env": {
+            "CONTEXT": "1048576"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "the checkpoint's native 262,144-token window; no YaRN scaling",
+          "env": {
+            "CONTEXT": "262144"
+          }
+        }
+      ]
     },
     "qwen38vllm": {
       "order": 5,
@@ -298,7 +507,27 @@
         }
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "the recipe's default: the native 262,144-token window, no YaRN",
+          "env": {
+            "MAX_MODEL_LEN": "262144",
+            "YARN_ENABLE": "false"
+          }
+        },
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "raises the window to ~1M with YaRN rotary scaling (MAX_MODEL_LEN=1048576, YARN_ENABLE=true)",
+          "env": {
+            "MAX_MODEL_LEN": "1048576",
+            "YARN_ENABLE": "true"
+          }
+        }
+      ]
     },
     "dsv4flash": {
       "order": 6,
@@ -375,7 +604,33 @@
         "./stop-deepseek-v4-flash-dspark.sh"
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "the recipe's default 1M-token window",
+          "env": {
+            "MAX_MODEL_LEN": "1048576"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "caps the window at 512K tokens; less KV cache to fill",
+          "env": {
+            "MAX_MODEL_LEN": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps the window at 256K tokens; the lightest on memory",
+          "env": {
+            "MAX_MODEL_LEN": "262144"
+          }
+        }
+      ]
     },
     "dsv41exl3": {
       "order": 7,
@@ -447,7 +702,33 @@
         }
       ],
       "start_timeout_s": 3600,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 600000,
+          "label": "600K",
+          "detail": "the recipe's default 600,000-token window",
+          "env": {
+            "MAX_MODEL_LEN": "600000"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "caps the window at 512K tokens",
+          "env": {
+            "MAX_MODEL_LEN": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps the window at 256K tokens; the lightest on memory",
+          "env": {
+            "MAX_MODEL_LEN": "262144"
+          }
+        }
+      ]
     },
     "inkling": {
       "order": 8,
@@ -511,7 +792,33 @@
         }
       ],
       "start_timeout_s": 7200,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "the recipe's default 524,288-token window",
+          "env": {
+            "CONTEXT": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps the window at 256K tokens",
+          "env": {
+            "CONTEXT": "262144"
+          }
+        },
+        {
+          "tokens": 131072,
+          "label": "128K",
+          "detail": "caps the window at 128K tokens; the lightest",
+          "env": {
+            "CONTEXT": "131072"
+          }
+        }
+      ]
     },
     "mimo": {
       "order": 9,
@@ -587,7 +894,33 @@
         }
       ],
       "start_timeout_s": 5400,
-      "min_free_gib": 104
+      "min_free_gib": 104,
+      "contexts": [
+        {
+          "tokens": 1048576,
+          "label": "1M",
+          "detail": "the recipe's default 1M-token window",
+          "env": {
+            "CONTEXT_LENGTH": "1048576"
+          }
+        },
+        {
+          "tokens": 524288,
+          "label": "512K",
+          "detail": "caps the window at 512K tokens",
+          "env": {
+            "CONTEXT_LENGTH": "524288"
+          }
+        },
+        {
+          "tokens": 262144,
+          "label": "256K",
+          "detail": "caps the window at 256K tokens; the lightest on memory",
+          "env": {
+            "CONTEXT_LENGTH": "262144"
+          }
+        }
+      ]
     }
   }
 }

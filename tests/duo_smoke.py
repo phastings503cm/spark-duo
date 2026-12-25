@@ -86,6 +86,36 @@ def main() -> int:
         code, d, _ = req(base, ctx, "/api/connect", cookie=cookie)
         assert code == 200 and d["base_url"].endswith(":8888/v1"), d
 
+        # per-model options: contexts and switches are reported, saved for the next switch, and guarded
+        code, d, _ = req(base, ctx, "/api/status", cookie=cookie)
+        ds = d["models"]["deepseek1214"]
+        assert [c["label"] for c in ds["contexts"]] == ["1M", "512K", "256K"], ds["contexts"]
+        assert [s["name"] for s in ds["switches"]] == ["derisked"], ds["switches"]
+        assert d["models"]["glm53"]["switches"][0]["name"] == "ablit", d["models"]["glm53"]["switches"]
+        code, d, _ = req(base, ctx, "/api/settings", {"key": "glm53", "context": 524288}, cookie=cookie)
+        assert code == 200 and d.get("restarting") is False and d.get("context") == 524288, (code, d)
+        # the gated abliterated switch needs a Hugging Face token first
+        code, d, _ = req(base, ctx, "/api/settings", {"key": "glm53", "switches": {"ablit": True}}, cookie=cookie)
+        assert code == 400 and "Hugging Face token" in d.get("error", ""), (code, d)
+        code, d, _ = req(base, ctx, "/api/hf/token", {"token": "hf_demo_token"}, cookie=cookie)
+        assert code == 200 and d.get("set") and d.get("source") == "settings", (code, d)
+        code, d, _ = req(base, ctx, "/api/settings", {"key": "glm53", "switches": {"ablit": True}}, cookie=cookie)
+        assert code == 200 and d.get("restarting") is False and d["switches"].get("ablit") is True, (code, d)
+        code, d, _ = req(base, ctx, "/api/status", cookie=cookie)
+        g = d["models"]["glm53"]
+        assert g["context"] == 524288 and g["switches_on"]["ablit"] is True, g
+        assert g["switches"][0]["on"] is True, g["switches"]
+        code, d, _ = req(base, ctx, "/api/hf/token", {"token": ""}, cookie=cookie)
+        assert code == 200 and d.get("set") is False, (code, d)
+
+        # settings tab: GitHub release check + update settings (demo mode makes up the next release)
+        code, d, _ = req(base, ctx, "/api/updates", cookie=cookie)
+        assert code == 200 and d["repo"] == "phastings503cm/spark-duo" and d["check"] is True, d
+        code, d, _ = req(base, ctx, "/api/updates/check", {}, cookie=cookie)
+        assert code == 200 and d.get("available") is True and d.get("latest"), d
+        code, d, _ = req(base, ctx, "/api/updates/settings", {"check": True, "auto_install": False}, cookie=cookie)
+        assert code == 200 and d["auto_install"] is False, d
+
         # an uninstalled card is refused cleanly, an installed one starts a job
         code, d, _ = req(base, ctx, "/api/swap", {"target": "qwen38tf"}, cookie=cookie)
         assert code == 400 and d.get("not_installed"), (code, d)
